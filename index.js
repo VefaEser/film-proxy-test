@@ -464,7 +464,7 @@ async function handleRequest(request, env, ctx) {
           const tested = job.provider === "gemini"
             ? await testGeminiApiKey(env, job.key, job.model, controller.signal)
             : await testGroqApiKey(env, job.key, job.model, controller.signal);
-          return { ...base, ok: true, status: "working", latencyMs: tested.latencyMs };
+          return { ...base, model: tested.model, modelsTried: tested.modelsTried, ok: true, status: "working", latencyMs: tested.latencyMs };
         } catch (error) {
           const messageStatus = String(error?.message || "").match(/HTTP\s+(\d{3})/i);
           const httpStatus = Number(error?.status) || (messageStatus ? Number(messageStatus[1]) : null);
@@ -476,7 +476,7 @@ async function handleRequest(request, env, ctx) {
           else if (httpStatus === 400) status = "request_or_model_error";
           else if (httpStatus >= 500) status = "provider_error";
           else if (!httpStatus) status = "network_or_unknown_error";
-          return { ...base, ok: false, status, httpStatus };
+          return { ...base, ok: false, status, httpStatus, modelsTried: error?.modelsTried || [job.model], modelFailures: error?.modelFailures || [] };
         } finally {
           clearTimeout(timeout);
         }

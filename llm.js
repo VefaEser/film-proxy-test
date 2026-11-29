@@ -297,20 +297,64 @@ async function callGeminiStreamGenerate(env, key, model, prompt, outerSignal) {
   };
 }
 
-// Yönetici tarafından kullanılan anahtar sağlık testi. Veritabanına kayıt yazmaz;
-// yalnızca tek, kısa üretim isteğiyle anahtar + model erişimini doğrular.
+// Yönetici anahtar testi. Üretimdeki model önceliklerini izler ve model
+// kaynaklı hataları anahtar hatası gibi raporlamamak için yedek modelleri dener.
+// Veritabanına yazmaz; anahtar veya ham sağlayıcı yanıtı döndürmez.
 export async function testGeminiApiKey(env, key, model, signal) {
   const startedAt = Date.now();
-  const result = await callGeminiModel(env, key, model, "Reply with exactly: OK", signal);
-  if (!String(result?.text || "").trim()) throw new Error("Gemini boş yanıt döndürdü.");
-  return { ok: true, latencyMs: Date.now() - startedAt, model };
+  const testEnv = { ...env, GEMINI_MODEL: model || env.GEMINI_MODEL };
+  const models = orderGeminiModels(buildGeminiChain(testEnv));
+  const failures = [];
+  for (const candidate of models) {
+    throwIfAborted(signal);
+    try {
+      const result = await callGeminiModel(testEnv, key, candidate, "Reply with exactly: OK", signal);
+      if (!String(result?.text || "").trim()) throw new Error("Gemini boş yanıt döndürdü.");
+      return { ok: true, latencyMs: Date.now() - startedAt, model: candidate, modelsTried: [...failures.map(x => x.model), candidate] };
+    } catch (error) {
+      if (signal?.aborted || error?.name === "AbortError") {
+        error.modelsTried = [...failures.map(x => x.model), candidate];
+        throw error;
+      }
+      failures.push({ model: candidate, status: Number(error?.status) || null, message: String(error?.message || error).slice(0, 180) });
+    }
+  }
+  const last = failures[failures.length - 1];
+  const error = new Error(last?.message || "Gemini modellerinin hiçbiri yanıt vermedi.");
+  error.status = last?.status || null;
+  error.modelsTried = failures.map(x => x.model);
+  error.modelFailures = failures.map(({ model: name, status }) => ({ model: name, status }));
+  throw error;
 }
 
 export async function testGroqApiKey(env, key, model, signal) {
   const startedAt = Date.now();
-  const result = await callGroq(env, key, model, "Reply with exactly: OK", 8, false, signal);
-  if (!String(result?.text || "").trim()) throw new Error("Groq boş yanıt döndürdü.");
-  return { ok: true, latencyMs: Date.now() - startedAt, model };
+  const testPrompt = 'Return a JSON object with the single property "ok" set to true.';
+  const testEnv = { ...env, GROQ_MODEL: model || env.GROQ_MODEL };
+  const models = orderGroqModels(buildGroqChain(testEnv), estimateTokens(testPrompt));
+  const failures = [];
+  for (const candidate of models) {
+    throwIfAborted(signal);
+    try {
+      // GPT-OSS reasoning modelleri için 8 token yetersiz olabilir; 128 token,
+      // üretimde kullanılan JSON yanıt biçimini korurken testin erken kesilmesini önler.
+      const result = await callGroq(testEnv, key, candidate, testPrompt, 128, false, signal);
+      if (!String(result?.text || "").trim()) throw new Error("Groq boş yanıt döndürdü.");
+      return { ok: true, latencyMs: Date.now() - startedAt, model: candidate, modelsTried: [...failures.map(x => x.model), candidate] };
+    } catch (error) {
+      if (signal?.aborted || error?.name === "AbortError") {
+        error.modelsTried = [...failures.map(x => x.model), candidate];
+        throw error;
+      }
+      failures.push({ model: candidate, status: Number(error?.status) || null, message: String(error?.message || error).slice(0, 180) });
+    }
+  }
+  const last = failures[failures.length - 1];
+  const error = new Error(last?.message || "Groq modellerinin hiçbiri yanıt vermedi.");
+  error.status = last?.status || null;
+  error.modelsTried = failures.map(x => x.model);
+  error.modelFailures = failures.map(({ model: name, status }) => ({ model: name, status }));
+  throw error;
 }
 
 async function callGeminiModel(env, key, model, prompt, outerSignal) {
