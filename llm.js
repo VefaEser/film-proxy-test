@@ -442,7 +442,8 @@ export async function callLLMWithFallback(env, prompt, maxOutputTokens, useSearc
     useSearch: Boolean(useSearch),
     geminiModel: env.GEMINI_MODEL || null,
     groqModel: env.GROQ_MODEL || null,
-    customLockKey: context.lockKey || null
+    customLockKey: context.lockKey || null,
+    aiInstructionLength: Number(context.aiInstructionLength) || 0
   });
   const lockKey = `llm:${simpleHash(lockMaterial)}`;
   return acquireInFlightLock(lockKey, run);

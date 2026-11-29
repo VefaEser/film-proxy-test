@@ -160,14 +160,10 @@ async function classifyBatch(
     .replace(/\{\{FILTER_SENTENCE\}\}/g, filterSentence)
     .replace(/\{\{FILTER_CONTEXT\}\}/g, filterContext || "(bağlam yok)")
     .replace(/\{\{MOVIES\}\}/g, JSON.stringify(payload));
-  const userInstruction = String(context.userInstruction || "").trim().slice(0, 300);
-  const finalPrompt = userInstruction
-    ? `${prompt}\n\nKULLANICININ EK TALİMATI (en fazla 300 karakter):\n${userInstruction}\nBu ek talimatı mevcut filtreler ve çıktı şemasıyla uyumlu olduğu ölçüde uygula; JSON biçimini ve alan kurallarını değiştirme.`
-    : prompt;
 
   const raw = await callLLMWithFallback(
     env,
-    finalPrompt,
+    prompt,
     800,
     useSearch,
     signal,
@@ -207,25 +203,26 @@ async function fillDetailsBatch(
   const moviePayload = movies.map(buildMoviePayload);
   const rules = buildStage2Rules(staleFields);
 
-  const prompt = template
+  const basePrompt = template
     .replace(/\{\{MOVIES\}\}/g, JSON.stringify(moviePayload))
     .replace(/\{\{RULES\}\}/g, rules);
-  const userInstruction = String(context.userInstruction || "").trim().slice(0, 300);
-  const finalPrompt = userInstruction
-    ? `${prompt}\n\nKULLANICININ EK TALİMATI (en fazla 300 karakter):\n${userInstruction}\nBu ek talimatı mevcut alan kuralları ve JSON şemasıyla uyumlu olduğu ölçüde uygula; çıktı şemasını değiştirme.`
-    : prompt;
+  const userInstruction = typeof context.aiInstruction === "string" ? context.aiInstruction.trim().slice(0, 300) : "";
+  const prompt = userInstruction
+    ? `${basePrompt}\n\nKULLANICININ YAPAY ZEKAYA ÖZEL TALİMATI (en fazla 300 karakter):\n${userInstruction}\nBu talimatı alanları doldururken dikkate al; kanıtlanabilirlik ve JSON biçimi kurallarını ihlal etme.`
+    : basePrompt;
 
   let raw;
 
   try {
     raw = await callLLMWithFallback(
       env,
-      finalPrompt,
+      prompt,
       2500,
       false,
       signal,
       {
-        ...context,
+        ...Object.fromEntries(Object.entries(context).filter(([key]) => key !== "aiInstruction")),
+        aiInstructionLength: userInstruction.length,
         method: "stage2",
         hasSemantic: true,
         maxAttempts: 3,
@@ -401,7 +398,7 @@ export async function handleResearchStream(env, body, controller, signal) {
 
   try {
     const filters = body.filters || {};
-    const userInstruction = typeof body.userInstruction === "string" ? body.userInstruction.trim().slice(0, 300) : "";
+    const aiInstruction = typeof body.aiInstruction === "string" ? body.aiInstruction.trim().slice(0, 300) : "";
 
     const needFilmMap = !!(
       filters.filming_locations?.include?.length ||
@@ -1216,7 +1213,7 @@ export async function handleResearchStream(env, body, controller, signal) {
               group.movies.map(p => p.movie),
               group.fields,
               signal,
-              { method: "stage2", userInstruction },
+              { method: "stage2", aiInstruction },
               llmConf
             );
           } catch (e) {
@@ -1275,7 +1272,12 @@ export async function handleResearchStream(env, body, controller, signal) {
         fields: []
       });
 
-      const signature = semanticSignature(filters);
+      const baseSignature = semanticSignature(filters);
+      // Özel talimat değiştiğinde önceki semantik karar önbelleği kullanılmamalı.
+      const instructionHash = aiInstruction
+        ? aiInstruction.split("").reduce((hash, char) => Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0, 2166136261).toString(36)
+        : "default";
+      const signature = `${baseSignature}:ai-${instructionHash}`;
 
       const cachedVerdicts = await getVerdictsBatch(
         env,
@@ -1301,7 +1303,8 @@ export async function handleResearchStream(env, body, controller, signal) {
         try {
           const configAll = await getAllConfig(env);
           const sentence = buildFilterSentence(filters);
-          const context = buildFilterContext(filters, configAll);
+          const baseContext = buildFilterContext(filters, configAll);
+          const context = aiInstruction ? `${baseContext}\n\nKULLANICININ YAPAY ZEKAYA ÖZEL TALİMATI (en fazla 300 karakter):\n${aiInstruction}\nBu talimatı filtrelerle çelişmediği sürece dikkate al; doğrulanmamış bilgi uydurma.` : baseContext;
           const batchSize = Math.min(5, cacheMisses.length);
 
           for (
@@ -1321,7 +1324,7 @@ export async function handleResearchStream(env, body, controller, signal) {
                 context,
                 stage1UseSearch,
                 signal,
-                { movie_id: chunk[0].movieId, userInstruction }
+                { movie_id: chunk[0].movieId, aiInstructionLength: aiInstruction.length }
               );
 
               for (const p of chunk) {
@@ -1778,7 +1781,7 @@ export async function handleMovieDetails(env, body, signal) {
           signal,
           {
             movie_id: movieId,
-            userInstruction,
+            aiInstruction,
             maxAttempts: 3,
             timeoutMs: 30000
           },
@@ -1842,7 +1845,7 @@ export async function handleMovieDetails(env, body, signal) {
         signal,
         {
           movie_id: movieId,
-          userInstruction,
+          aiInstruction,
           maxAttempts: 3,
           timeoutMs: 30000
         },
