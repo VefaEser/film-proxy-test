@@ -1,0 +1,61 @@
+
+name: Film Proxy CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  code-check:
+    name: JavaScript and Configuration Checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Get repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check JavaScript syntax
+        shell: bash
+        run: |
+          set -e
+          count=0
+          while IFS= read -r file; do
+            echo "Checking: $file"
+            node --check "$file"
+            count=$((count + 1))
+          done < <(git ls-files '*.js')
+
+          if [ "$count" -eq 0 ]; then
+            echo "No JavaScript files found"
+            exit 1
+          fi
+
+          echo "Successfully checked $count JavaScript files."
+
+      - name: Validate JSON configuration
+        run: |
+          node -e "
+          const fs = require('fs');
+          for (const file of ['package.json', 'vercel.json']) {
+            JSON.parse(fs.readFileSync(file, 'utf8'));
+            console.log('Valid:', file);
+          }
+          "
+
+      - name: Check Vercel entrypoint
+        run: |
+          test -f api/worker.js
+          echo "Vercel entrypoint exists."
+
