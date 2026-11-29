@@ -4,6 +4,7 @@
 // Faz 6: /admin/config GET → auth varsa tüm config, yoksa sadece filter_info.*
 
 import { corsHeaders } from "./cors.js";
+import { testGeminiApiKey, testGroqApiKey } from "./llm.js";
 import { handleAuth, getCurrentUserWithAdminBridge } from "./auth.js";
 import { handleUser } from "./users.js";
 import { handleSocial } from "./social.js";
@@ -428,6 +429,69 @@ async function handleRequest(request, env, ctx) {
       for (const [k, v] of lists) obj[k] = v;
 
       return response({ lists: obj });
+    }
+
+    // Her LLM anahtarını ayrı ayrı gerçek, düşük çıktılı istekle test eder.
+    // Yalnızca yönetici oturumu/Bearer token erişebilir; anahtar ve ham sağlayıcı
+    // hata gövdeleri hiçbir zaman istemciye döndürülmez. Veritabanına yazmaz.
+    if (url.pathname === "/admin/llm-key-test") {
+      if (request.method !== "POST") {
+        return new Response(JSON.stringify({ ok: false, error: "POST gerekli." }), {
+          status: 405,
+          headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "Allow": "POST" }
+        });
+      }
+      const auth = await requireAdminEither(env, request);
+      if (!auth) return jsonError("Yetkisiz.", 401);
+
+      const geminiModel = env.GEMINI_MODEL || GEMINI_MODEL_DEFAULT;
+      const groqModel = env.GROQ_MODEL || GROQ_MODEL_DEFAULT;
+      const jobs = [
+        ...[env.GEMINI_API_KEY_1, env.GEMINI_API_KEY_2, env.GEMINI_API_KEY_3].map((key, index) => ({
+          provider: "gemini", keyIndex: index + 1, key, model: geminiModel
+        })),
+        ...[env.GROQ_API_KEY_1, env.GROQ_API_KEY_2, env.GROQ_API_KEY_3].map((key, index) => ({
+          provider: "groq", keyIndex: index + 1, key, model: groqModel
+        }))
+      ];
+
+      const results = await Promise.all(jobs.map(async job => {
+        const base = { provider: job.provider, key: `KEY_${job.keyIndex}`, model: job.model };
+        if (!job.key || !String(job.key).trim()) return { ...base, ok: false, status: "not_configured" };
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 18000);
+        try {
+          const tested = job.provider === "gemini"
+            ? await testGeminiApiKey(env, job.key, job.model, controller.signal)
+            : await testGroqApiKey(env, job.key, job.model, controller.signal);
+          return { ...base, ok: true, status: "working", latencyMs: tested.latencyMs };
+        } catch (error) {
+          const messageStatus = String(error?.message || "").match(/HTTP\s+(\d{3})/i);
+          const httpStatus = Number(error?.status) || (messageStatus ? Number(messageStatus[1]) : null);
+          let status = "request_failed";
+          if (controller.signal.aborted || error?.name === "AbortError") status = "timeout";
+          else if (httpStatus === 401 || httpStatus === 403) status = "invalid_key_or_permission";
+          else if (httpStatus === 429) status = "quota_or_rate_limit";
+          else if (httpStatus === 404) status = "model_unavailable";
+          else if (httpStatus === 400) status = "request_or_model_error";
+          else if (httpStatus >= 500) status = "provider_error";
+          else if (!httpStatus) status = "network_or_unknown_error";
+          return { ...base, ok: false, status, httpStatus };
+        } finally {
+          clearTimeout(timeout);
+        }
+      }));
+
+      const passed = results.filter(item => item.ok).length;
+      return new Response(JSON.stringify({
+        ok: passed === results.length,
+        testedAt: new Date().toISOString(),
+        summary: { passed, total: results.length },
+        results
+      }), {
+        status: 200,
+        headers: { ...CORS, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }
+      });
     }
 
     // /admin/ping için hem Bearer token hem yönetici oturumu doğrulanır.

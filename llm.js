@@ -297,6 +297,22 @@ async function callGeminiStreamGenerate(env, key, model, prompt, outerSignal) {
   };
 }
 
+// Yönetici tarafından kullanılan anahtar sağlık testi. Veritabanına kayıt yazmaz;
+// yalnızca tek, kısa üretim isteğiyle anahtar + model erişimini doğrular.
+export async function testGeminiApiKey(env, key, model, signal) {
+  const startedAt = Date.now();
+  const result = await callGeminiModel(env, key, model, "Reply with exactly: OK", signal);
+  if (!String(result?.text || "").trim()) throw new Error("Gemini boş yanıt döndürdü.");
+  return { ok: true, latencyMs: Date.now() - startedAt, model };
+}
+
+export async function testGroqApiKey(env, key, model, signal) {
+  const startedAt = Date.now();
+  const result = await callGroq(env, key, model, "Reply with exactly: OK", 8, false, signal);
+  if (!String(result?.text || "").trim()) throw new Error("Groq boş yanıt döndürdü.");
+  return { ok: true, latencyMs: Date.now() - startedAt, model };
+}
+
 async function callGeminiModel(env, key, model, prompt, outerSignal) {
   const errors = [];
   try {
