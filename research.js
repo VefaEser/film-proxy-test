@@ -160,10 +160,14 @@ async function classifyBatch(
     .replace(/\{\{FILTER_SENTENCE\}\}/g, filterSentence)
     .replace(/\{\{FILTER_CONTEXT\}\}/g, filterContext || "(bağlam yok)")
     .replace(/\{\{MOVIES\}\}/g, JSON.stringify(payload));
+  const userInstruction = String(context.userInstruction || "").trim().slice(0, 300);
+  const finalPrompt = userInstruction
+    ? `${prompt}\n\nKULLANICININ EK TALİMATI (en fazla 300 karakter):\n${userInstruction}\nBu ek talimatı mevcut filtreler ve çıktı şemasıyla uyumlu olduğu ölçüde uygula; JSON biçimini ve alan kurallarını değiştirme.`
+    : prompt;
 
   const raw = await callLLMWithFallback(
     env,
-    prompt,
+    finalPrompt,
     800,
     useSearch,
     signal,
@@ -206,13 +210,17 @@ async function fillDetailsBatch(
   const prompt = template
     .replace(/\{\{MOVIES\}\}/g, JSON.stringify(moviePayload))
     .replace(/\{\{RULES\}\}/g, rules);
+  const userInstruction = String(context.userInstruction || "").trim().slice(0, 300);
+  const finalPrompt = userInstruction
+    ? `${prompt}\n\nKULLANICININ EK TALİMATI (en fazla 300 karakter):\n${userInstruction}\nBu ek talimatı mevcut alan kuralları ve JSON şemasıyla uyumlu olduğu ölçüde uygula; çıktı şemasını değiştirme.`
+    : prompt;
 
   let raw;
 
   try {
     raw = await callLLMWithFallback(
       env,
-      prompt,
+      finalPrompt,
       2500,
       false,
       signal,
@@ -393,6 +401,7 @@ export async function handleResearchStream(env, body, controller, signal) {
 
   try {
     const filters = body.filters || {};
+    const userInstruction = typeof body.userInstruction === "string" ? body.userInstruction.trim().slice(0, 300) : "";
 
     const needFilmMap = !!(
       filters.filming_locations?.include?.length ||
@@ -1207,7 +1216,7 @@ export async function handleResearchStream(env, body, controller, signal) {
               group.movies.map(p => p.movie),
               group.fields,
               signal,
-              { method: "stage2" },
+              { method: "stage2", userInstruction },
               llmConf
             );
           } catch (e) {
@@ -1312,7 +1321,7 @@ export async function handleResearchStream(env, body, controller, signal) {
                 context,
                 stage1UseSearch,
                 signal,
-                { movie_id: chunk[0].movieId }
+                { movie_id: chunk[0].movieId, userInstruction }
               );
 
               for (const p of chunk) {
@@ -1769,6 +1778,7 @@ export async function handleMovieDetails(env, body, signal) {
           signal,
           {
             movie_id: movieId,
+            userInstruction,
             maxAttempts: 3,
             timeoutMs: 30000
           },
@@ -1832,6 +1842,7 @@ export async function handleMovieDetails(env, body, signal) {
         signal,
         {
           movie_id: movieId,
+          userInstruction,
           maxAttempts: 3,
           timeoutMs: 30000
         },

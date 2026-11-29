@@ -494,6 +494,26 @@ async function handleRequest(request, env, ctx) {
       });
     }
 
+    // Gerçek aramalarda kullanılan LLM sağlayıcı/model/anahtar sırası kayıtlarını gösterir.
+    if (url.pathname === "/admin/llm-runtime-log" && request.method === "GET") {
+      const auth = await requireAdminEither(env, request);
+      if (!auth) return jsonError("Yetkisiz.", 401);
+      if (!env.DB) return response({ ok: false, error: "Veritabanı bağlantısı yok.", records: [] });
+      try {
+        const { results } = await env.DB.prepare(
+          `SELECT ts, provider, model, key_index, ok, latency_ms, http_status, retry_count, was_fallback, from_cache
+           FROM llm_calls WHERE ts > ? ORDER BY ts DESC LIMIT 40`
+        ).bind(Math.floor(Date.now() / 1000) - 86400).all();
+        return new Response(JSON.stringify({ ok: true, count: (results || []).length, records: results || [] }), {
+          status: 200,
+          headers: { ...CORS, "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }
+        });
+      } catch (error) {
+        console.warn("[llm-runtime-log]", error?.message || error);
+        return jsonError("LLM kayıtları okunamadı.", 503);
+      }
+    }
+
     // /admin/ping için hem Bearer token hem yönetici oturumu doğrulanır.
     if (url.pathname === "/admin/ping" && request.method === "GET") {
       const auth = await requireAdminEither(env, request);
