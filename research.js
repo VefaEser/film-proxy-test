@@ -1038,6 +1038,25 @@ export async function handleResearchStream(env, body, controller, signal) {
         }
       }
 
+      const familyFilters = filters.family_content || {};
+      const sexDetailsFilter = familyFilters.sex_nudity?.details;
+      const hasSexDetailsFilter = !!(
+        sexDetailsFilter?.include?.length || sexDetailsFilter?.exclude?.length
+      );
+      const hasFamilyContentFilter = Object.keys(familyFilters).length > 0;
+
+      if (hasFamilyContentFilter && afterLocal.some(p => {
+        const fc = p.profile.family_content;
+        if (!fc || typeof fc !== "object") return true;
+        if (hasSexDetailsFilter) {
+          const details = fc.sex_nudity?.details;
+          return !(Array.isArray(details) || Array.isArray(details?.include));
+        }
+        return false;
+      })) {
+        fields.add("family_content");
+      }
+
       if (taxonomyRequested.length) {
         for (const f of taxonomyRequested) {
           if (afterLocal.some(p => {
@@ -1104,6 +1123,17 @@ export async function handleResearchStream(env, body, controller, signal) {
           const isEmpty = !val || (Array.isArray(val) && !val.length);
 
           if (isEmpty) return true;
+
+          if (f === "family_content") {
+            const requested = filters.family_content || {};
+            const sexDetails = requested.sex_nudity?.details;
+            if (sexDetails?.include?.length || sexDetails?.exclude?.length) {
+              const stored = val?.sex_nudity?.details;
+              if (!(Array.isArray(stored) || Array.isArray(stored?.include))) {
+                return true;
+              }
+            }
+          }
 
           if (FIELD_DEFS[f]?.source === "llm" && stale.includes(f)) {
             return true;

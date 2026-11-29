@@ -246,6 +246,11 @@ TANIMLAR:
 Geçerli trait anahtarları: [${_FAMILY_TRAITS_JSON}]
 - intensity: none=hiç yok, few=birkaç sahne, side=yan konu (yoğun), main=ana konu (çok yoğun).
 - approach: bad=kötü gösteriyor, neutral=tarafsız kalıyor, legit=meşrulaştırıyor.
+CİNSELLİK VE ÇIPLAKLIK ÖZEL KURALI:
+- sex_nudity trait'i için "details": {"include": ["sexual_touch","kissing","sex","penetration","male_genital","female_genital","female_breast","male_butt","female_butt","extreme_nudity","mild_nudity"]} alanını her zaman üret.
+- include yalnızca filmde gerçekten görülen/yer alan ayrıntı slug'larını içersin; tespit edilen yoksa boş dizi kullan.
+- Slug açıklamaları: sexual_touch=cinsel temas; kissing=öpüşme; sex=sevişme; penetration=penetrasyon; male_genital=erkek cinsel organı görünmesi; female_genital=kadın cinsel organı görünmesi; female_breast=kadın göğsü/emzirme organı görünmesi; male_butt=erkek kalçası görünmesi; female_butt=kadın kalçası görünmesi; extreme_nudity=aşırı çıplaklık; mild_nudity=hafif/az çıplaklık.
+- Sadece ima, diyalog veya film dışı bilgiye dayanarak ayrıntı işaretleme; filmdeki görünür/işlenen içeriği değerlendir.
 PROPAGANDA ÖZEL KURALI:
 - propaganda trait'i için ek olarak "details": {"include": ["lifestyle"|"religious"|"political"|"ideological"|"advertising", ...]} ve isteğe bağlı "freeText": "serbest açıklama" eklenir.
 - Geçerli propaganda türleri: [${_PROPAGANDA_TYPES_JSON}]

@@ -28,11 +28,6 @@ const ALLOWED_ORIGINS = new Set([
   "https://film-proxy-test.vercel.app"
 ]);
 
-const TEST_ADMIN_SETUP_ORIGINS = new Set([
-  "https://vefaeser-kestiktest.static.hf.space",
-  "https://film-proxy-test.vercel.app"
-]);
-
 function corsHeaders(request) {
   const origin = request?.headers.get("Origin") || "";
   const headers = { ...CORS };
@@ -508,7 +503,25 @@ async function ensureAdminUser(env) {
        LIMIT 1`
     ).first();
 
-    if (admin) return admin;
+    if (admin) {
+      // Eski kurulumdan kalmış yönetici parola hash'ini de sil.
+      // Veritabanında yalnızca girişe izin vermeyen rastgele bir işaretçi tutulur.
+      if (!String(admin.password_hash || "").startsWith("ADMIN_NO_LOGIN_")) {
+        const salt = randomHex(16);
+        const marker = "ADMIN_NO_LOGIN_" + salt;
+        const now = Math.floor(Date.now() / 1000);
+
+        await env.DB.prepare(
+          `UPDATE users
+           SET password_hash = ?, password_salt = ?, updated_at = ?
+           WHERE id = ? AND is_admin = 1 AND deleted_at IS NULL`
+        ).bind(marker, salt, now, admin.id).run();
+
+        admin.password_hash = marker;
+        admin.password_salt = salt;
+      }
+      return admin;
+    }
 
     const regNum = await nextRegisterNumber(env);
     const salt = randomHex(16);
@@ -552,120 +565,12 @@ async function ensureAdminUser(env) {
   }
 }
 
-// === FAZ 9: Test ortamı tek kullanımlık yönetici şifre kurulumu ===
+// Yönetici parolaları yalnızca backend secret'larından doğrulanır.
 
 async function handleAdminSetup(request, env) {
-  if (!isTestEnvironment(env)) {
-    return jsonErr("Bu işlem yalnızca test ortamında kullanılabilir", 404);
-  }
-
-  const origin = request.headers.get("Origin") || "";
-
-  if (!TEST_ADMIN_SETUP_ORIGINS.has(origin)) {
-    return jsonErr("İzin verilmeyen kaynak", 403);
-  }
-
-  if (request.method !== "POST") {
-    return jsonErr("Method not allowed", 405);
-  }
-
-  const ip = request.headers.get("CF-Connecting-IP") || "";
-  const ipLock = await checkIpLock(env, ip);
-
-  if (ipLock.locked) {
-    return jsonErr(
-      "Çok fazla başarısız deneme. Daha sonra tekrar deneyin.",
-      429
-    );
-  }
-
-  let body;
-
-  try {
-    body = await request.json();
-  } catch {
-    return jsonErr("Geçersiz JSON", 400);
-  }
-
-  const suppliedKey = String(body.setupKey || "");
-  const password = String(body.password || "");
-
-  if (
-    !env.ADMIN_SETUP_KEY ||
-    !suppliedKey ||
-    !timingSafeEqualStr(suppliedKey, String(env.ADMIN_SETUP_KEY))
-  ) {
-    await recordIpFailure(env, ip);
-    return jsonErr("Kurulum anahtarı geçersiz", 401);
-  }
-
-  if (password.length < 12) {
-    return jsonErr("Yönetici şifresi en az 12 karakter olmalı", 400);
-  }
-
-  if (password.length > 256) {
-    return jsonErr("Şifre çok uzun", 400);
-  }
-
-  if (!env.DB) {
-    return jsonErr("Veritabanı bağlantısı yok", 503);
-  }
-
-  try {
-    const admin = await ensureAdminUser(env);
-
-    if (!admin || !admin.is_admin || admin.is_suspended) {
-      return jsonErr("Aktif yönetici hesabı bulunamadı", 409);
-    }
-
-    // Yalnızca henüz şifre atanmamış yönetici hesabı kurulabilir.
-    if (!String(admin.password_hash || "").startsWith("ADMIN_NO_LOGIN_")) {
-      return jsonErr("Yönetici şifresi daha önce belirlenmiş", 409);
-    }
-
-    const salt = randomHex(16);
-    const passwordHash = await hashPassword(password, salt);
-    const now = Math.floor(Date.now() / 1000);
-
-    // Koşullu UPDATE, eşzamanlı kurulum isteklerinden yalnızca
-    // birinin şifreyi değiştirebilmesini sağlar.
-    const result = await env.DB.prepare(
-      `UPDATE users
-       SET password_hash = ?,
-           password_salt = ?,
-           updated_at = ?
-       WHERE id = ?
-         AND is_admin = 1
-         AND deleted_at IS NULL
-         AND COALESCE(is_suspended, 0) = 0
-         AND password_hash LIKE 'ADMIN_NO_LOGIN_%'`
-    ).bind(
-      passwordHash,
-      salt,
-      now,
-      admin.id
-    ).run();
-
-    if (Number(result?.meta?.changes || 0) !== 1) {
-      return jsonErr(
-        "Kurulum tamamlanamadı veya şifre daha önce belirlenmiş",
-        409
-      );
-    }
-
-    // Eski oturumları geçersiz kıl.
-    await env.DB.prepare(
-      "DELETE FROM user_sessions WHERE user_id = ?"
-    ).bind(admin.id).run();
-
-    return jsonRes({
-      ok: true,
-      message: "Yönetici şifresi oluşturuldu. Şimdi normal yönetici girişi yapabilirsiniz."
-    });
-  } catch (e) {
-    console.error("admin setup:", e?.message || e);
-    return jsonErr("Yönetici kurulumu sırasında veritabanı hatası", 500);
-  }
+  // Yönetici parolaları artık veritabanına yazılmaz.
+  // ADMIN_SETUP_KEY yalnızca /auth/login üzerinde secret olarak doğrulanır.
+  return jsonErr("Yönetici kurulumu kaldırıldı. Genel giriş ekranını kullanın.", 410);
 }
 
 // İç auth yönlendiricisi.
@@ -681,7 +586,7 @@ async function handleAuthInternal(request, env, ctx) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/^\/auth/, "");
 
-  // Test ortamında ilk yönetici şifresi kurulumu.
+  // Eski DB-parola kurulum uç noktası kapalıdır.
   if (path === "/admin-setup") {
     return await handleAdminSetup(request, env);
   }
@@ -833,6 +738,70 @@ async function handleAuthInternal(request, env, ctx) {
 
     if (!login || !password) {
       return jsonErr("Kullanıcı adı/numara ve şifre gerekli", 400);
+    }
+
+    // Yönetici girişi: parola yalnızca sunucu secret'larıyla karşılaştırılır.
+    // ADMIN_TOKEN ve ADMIN_SETUP_KEY hiçbir koşulda users tablosuna yazılmaz.
+    const isAdminLoginAlias =
+      login.toLowerCase() === "admin" || login === "12345";
+
+    if (isAdminLoginAlias) {
+      const adminTokenMatch = !!env.ADMIN_TOKEN &&
+        timingSafeEqualStr(password, String(env.ADMIN_TOKEN));
+      const adminSetupKeyMatch = !!env.ADMIN_SETUP_KEY &&
+        timingSafeEqualStr(password, String(env.ADMIN_SETUP_KEY));
+
+      if (!adminTokenMatch && !adminSetupKeyMatch) {
+        await recordIpFailure(env, ip);
+        return jsonErr("Yönetici şifresi yanlış", 401);
+      }
+
+      let admin;
+      try {
+        admin = await ensureAdminUser(env);
+      } catch (e) {
+        console.error("admin login ensure:", e?.message || e);
+      }
+
+      if (!admin || !admin.is_admin || admin.is_suspended) {
+        return jsonErr("Aktif yönetici hesabı bulunamadı", 403);
+      }
+
+      await resetIpFailures(env, ip);
+
+      const session = await createSession(
+        env,
+        admin.id,
+        ip,
+        request.headers.get("User-Agent") || ""
+      );
+
+      return new Response(JSON.stringify({
+        ok: true,
+        userId: admin.id,
+        username: admin.username || "admin",
+        registerNumber: admin.register_number,
+        isAdmin: true,
+        isPublic: !!admin.is_public,
+        isApproved: true,
+        isEmailVerified: true,
+        permissions: [
+          "refresh_movie",
+          "edit_suggestions_approve",
+          "comment_approve",
+          "user_manage",
+          "field_unlock",
+          "csv_import_cards",
+          "view_private"
+        ]
+      }), {
+        status: 200,
+        headers: {
+          ...CORS,
+          "Content-Type": "application/json",
+          "Set-Cookie": sessionCookieHeader(session.token, SESSION_TTL, env)
+        }
+      });
     }
 
     const user = await findUserByLogin(env, login);

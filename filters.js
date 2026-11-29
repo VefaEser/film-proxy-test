@@ -59,6 +59,15 @@ export function buildFilterSentence(filters) {
     const intensity = INTENSITY_TR[val.intensity];
     if (intensity) parts.push(`${label} içeriği ${intensity}`);
     if (val.approach && APPROACH_TR[val.approach]) parts.push(`${label} yaklaşımı ${APPROACH_TR[val.approach]}`);
+    if (key === "sex_nudity" && val.details) {
+      const detailLabel = d => (d && typeof d === "object")
+        ? (d.label || d.id || "")
+        : String(d || "");
+      const included = (val.details.include || []).map(detailLabel).filter(Boolean);
+      const excluded = (val.details.exclude || []).map(detailLabel).filter(Boolean);
+      if (included.length) parts.push(`cinsellik ve çıplaklık düzeyi şu ayrıntılardan en az birini içermeli: ${included.join(", ")}`);
+      if (excluded.length) parts.push(`cinsellik ve çıplaklık düzeyinde şu ayrıntılar bulunmamalı: ${excluded.join(", ")}`);
+    }
     if (key === "propaganda") {
       const typeLabels = (val.details?.include || []).map(d => d.label || d.id).filter(Boolean);
       if (typeLabels.length) parts.push(`propaganda türü: ${typeLabels.join(", ")}`);
@@ -295,10 +304,50 @@ export function getLocationCount(profile, metatakeLocations, filmmapLocations) {
   return { count: null, estimated: true, source: null };
 }
 function evalLocationCount(profile, filters, state, metatakeLocations, filmmapLocations) { if (filters.locationMin == null && filters.locationMax == null) return; const info = getLocationCount(profile, metatakeLocations, filmmapLocations); if (info.count === null) { state.unknown = true; state.reasons.push("Mekân sayısı: bilinmiyor"); return; } if (filters.locationMin != null && info.count < filters.locationMin) { state.match = false; state.reasons.push(`Mekân sayısı ${info.count} < ${filters.locationMin}`); } if (filters.locationMax != null && info.count > filters.locationMax) { state.match = false; state.reasons.push(`Mekân sayısı ${info.count} > ${filters.locationMax}`); } }
+function evaluateSexDetails(profile, filterObj, state, includeUnknown) {
+  if (!filterObj || (!filterObj.include?.length && !filterObj.exclude?.length)) return;
+
+  const raw = profile.family_content?.sex_nudity?.details;
+  const knownShape = Array.isArray(raw) || Array.isArray(raw?.include);
+  if (!knownShape) {
+    state.unknown = true;
+    if (!includeUnknown) state.match = false;
+    state.reasons.push("Cinsellik ve çıplaklık düzeyi: bilinmiyor");
+    return;
+  }
+
+  const values = Array.isArray(raw)
+    ? raw
+    : raw.include;
+
+  const normalizedValues = values.map(item =>
+    item && typeof item === "object"
+      ? String(item.id || item.label || "")
+      : String(item || "")
+  ).filter(Boolean);
+
+  const result = matchSet(normalizedValues, filterObj);
+  if (!result.match) state.match = false;
+  if (result.unknown) {
+    state.unknown = true;
+    if (!includeUnknown) state.match = false;
+  }
+  if (result.conflict) state.conflicts = true;
+  for (const reason of result.reasons) {
+    state.reasons.push(`Cinsellik ve çıplaklık düzeyi ${reason}`);
+  }
+}
+
 export function evaluateFilters(profile, filters, semanticVerdict, metatakeLocations, filmmapLocations, opts = {}) {
   const state = { match: true, reasons: [], unknown: false, conflicts: false };
   const skipTaxonomy = opts.skipTaxonomy === true;
   if (!passesLocalFilters(profile, filters)) { state.match = false; state.reasons.push("Kesin filtre uyuşmadı"); return state; }
+  evaluateSexDetails(
+    profile,
+    filters.family_content?.sex_nudity?.details,
+    state,
+    filters.includeUnknown === true
+  );
   const setChecks = [
     ["genres_ids", "genres", "Tür", "genres"],
     ["production_countries_ids", "production_countries", "Ülke", "production_countries"],
