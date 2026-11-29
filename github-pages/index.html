@@ -1,1 +1,348 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#111827">
+<meta name="color-scheme" content="dark">
+<meta name="description" content="Film keşif motoru — gelişmiş filtrelerle film arayın.">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://challenges.cloudflare.com 'unsafe-hashes' 'sha256-kujQV68mP6+g1TkjOnVvO1f95g6Xpo4xB5WzC9bqrxE=' 'sha256-pwQduWxX3Cm7lLbQmAos7n73RLP4QrsCDFejmsBdZ78='; style-src 'self' 'unsafe-inline'; img-src 'self' blob: https://image.tmdb.org https://upload.wikimedia.org https://m.media-amazon.com https://ia.media-imdb.com https://flagcdn.com data:; connect-src 'self' https://*.vercel.app https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; font-src 'self'; base-uri 'none'; form-action 'none'">
+<title>Film Keşif Motoru</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<noscript><p style="padding:20px;color:#f87171;font-family:system-ui,sans-serif;">Film Keşif Motoru için JavaScript gereklidir.</p></noscript>
+<header><h1>Film Keşif Motoru</h1><div class="top-search"><input type="text" id="searchQuery" maxlength="100" placeholder="Film adı girin" aria-label="Film adı girin"><button type="button" id="topSearchBtn">Ara</button></div></header>
+<main>
 
+<section>
+  <h2>Temel Filtreler</h2>
+  <div class="score-grid">
+    <div class="score-field"><label for="imdbMin">IMDb puanı (en az)</label><input type="number" id="imdbMin" min="0" max="10" step="0.1" value="0"></div>
+    <div class="score-field"><label for="imdbMax">IMDb puanı (en çok)</label><input type="number" id="imdbMax" min="0" max="10" step="0.1" value="10"></div>
+    <div class="score-field"><label for="imdbVotesMin">IMDb en az oy sayısı</label><input type="number" id="imdbVotesMin" min="0" step="10" value="" placeholder="100"></div>
+    <div class="score-field"><label for="tmdbVotesMin">TMDB en az oy sayısı</label><input type="number" id="tmdbVotesMin" min="0" step="100" value="0"></div>
+    <div class="score-field"><label for="tmdbMin">TMDB puanı (en az)</label><input type="number" id="tmdbMin" min="0" max="10" step="0.1" value="0"></div>
+    <div class="score-field"><label for="tmdbMax">TMDB puanı (en çok)</label><input type="number" id="tmdbMax" min="0" max="10" step="0.1" value="10"></div>
+    <div class="score-field"><label for="yearMin">Film yılı (en erken)</label><input type="number" id="yearMin" min="1870" max="2070" step="1" placeholder="1870"></div>
+    <div class="score-field"><label for="yearMax">Film yılı (en geç)</label><input type="number" id="yearMax" min="1870" max="2070" step="1" placeholder="2070"></div>
+    <div class="score-field"><label for="runtimeMin">Film süresi (en düşük dk)</label><input type="number" id="runtimeMin" min="0" step="1" placeholder="0"></div>
+    <div class="score-field"><label for="runtimeMax">Film süresi (en yüksek dk)</label><input type="number" id="runtimeMax" min="0" step="1" placeholder="—"></div>
+  </div>
+  <div class="ms" data-ms data-name="genres">
+    <span class="ms-label">Film türü</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Ara veya değer gir..." aria-label="Film türü ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="subgenres">
+    <span class="ms-label">Alt türler</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Alt tür ara veya yaz..." aria-label="Alt tür ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="tropes">
+    <span class="ms-label">Klişeler / anlatı motifleri</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Klişe / motif ara veya yaz..." aria-label="Klişe ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="themes">
+    <span class="ms-label">Temalar</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Tema ara veya yaz..." aria-label="Tema ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="original_language">
+    <span class="ms-label">Film dili (özgün dil)</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Dil ara veya yaz..." aria-label="Dil ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="production_countries">
+    <span class="ms-label">Yapım ülkeleri</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Ülke ara veya yaz..." aria-label="Ülke ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+</section>
+
+<details class="collapsible-section">
+  <summary>Kişiler</summary>
+  <div>
+  <div class="ms" data-ms data-name="director">
+    <span class="ms-label">Yönetmen</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Yönetmen ara (en az 1 karakter)..." aria-label="Yönetmen ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="writers">
+    <span class="ms-label">Senarist</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Senarist ara (en az 1 karakter)..." aria-label="Senarist ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="cast">
+    <span class="ms-label">Oyuncu</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Oyuncu ara (en az 1 karakter)..." aria-label="Oyuncu ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+</div>
+</details>
+
+<details class="collapsible-section">
+  <summary>Yapım</summary>
+  <div>
+  <div class="ms" data-ms data-name="company">
+    <span class="ms-label">Yapım şirketi</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Şirket ara (en az 1 karakter)..." aria-label="Yapım şirketi ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="keywords">
+    <span class="ms-label">Anahtar kelimeler</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Anahtar kelime ara (en az 1 karakter)..." aria-label="Anahtar kelime ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="award">
+    <span class="ms-label">Büyük ödüller (kazanılan)</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Ödül ara (kazanılan)..." aria-label="Kazanılan ödül ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="award_nom">
+    <span class="ms-label">Büyük ödüller (aday gösterilen)</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Ödül ara (aday gösterilen)..." aria-label="Aday gösterilen ödül ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="rated">
+    <span class="ms-label" id="ratedLabel">Yaş sınırı</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Yaş sınırı ara veya yaz..." aria-label="Yaş sınırı ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+</div>
+</details>
+
+<details class="collapsible-section">
+  <summary>Gelişmiş Filtreler</summary>
+  <div>
+  <div class="ms" data-ms data-name="story_locations">
+    <span class="ms-label">Hikâyenin geçtiği yerler</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Yer ara veya yaz..." aria-label="Hikâye yeri ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan yerleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="filming_locations">
+    <span class="ms-label">Filmin çekildiği yerler</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Çekim yeri ara veya yaz..." aria-label="Çekim yeri ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan yerleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="story_period">
+    <span class="ms-label">Hikâyenin geçtiği dönem</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Dönem ara veya yaz..." aria-label="Dönem ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="story_geography">
+    <span class="ms-label">Hikâyenin coğrafyası</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Coğrafya ara veya yaz..." aria-label="Coğrafya ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="season">
+    <span class="ms-label">Hikâyenin geçtiği mevsim</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Mevsim ara veya yaz..." aria-label="Mevsim ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="character_traits">
+    <span class="ms-label">Hikayedeki karakter niteliği</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Niteliği ara veya yaz..." aria-label="Karakter niteliği ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="aspect_ratio">
+    <span class="ms-label">Filmin en boy oranı</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Örn. 2.39:1 veya 1.85:1" aria-label="En boy oranı ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="narrative_style">
+    <span class="ms-label">Hikâye anlatım tarzı (yapı)</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Tarz ara veya yaz..." aria-label="Anlatım tarzı ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="narrative_pace">
+    <span class="ms-label">Anlatım temposu</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Tempo ara veya yaz..." aria-label="Anlatım temposu ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="production_category">
+    <span class="ms-label">Yapım kategorisi</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Kategori ara veya yaz..." aria-label="Yapım kategorisi ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="cinema_approach">
+    <span class="ms-label">Sinemasal yaklaşım</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Akım ara veya yaz..." aria-label="Sinemasal yaklaşım ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="technical_style">
+    <span class="ms-label">Teknik stil (kamera kullanımı)</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Kamera tekniği ara veya yaz..." aria-label="Teknik stil ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="sound">
+    <span class="ms-label">Filmde ses ve müzik kullanımı</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Ses/müzik ara veya yaz..." aria-label="Ses özelliği ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="reality">
+    <span class="ms-label">Hikâyenin gerçekliği</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Gerçeklik ara veya yaz..." aria-label="Gerçeklik ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <div class="ms" data-ms data-name="story_dimensions">
+    <span class="ms-label">Filmin diğer filmlerle ilgisi</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Boyut ara veya yaz..." aria-label="Hikâye boyutu ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+  <label class="checkbox-row include-unknown-row" for="includeUnknown">
+    <input type="checkbox" id="includeUnknown">
+    <span>Bilinmeyen verileri de dahil et</span>
+  </label>
+  <p class="include-unknown-note">Kapalıyken: filtre alanı bilinmiyorsa film listeden çıkarılır. Açıkken: bilinmeyen veri işaretlenir ama film listede kalır.</p>
+</div>
+</details>
+
+<section>
+  <h2>Filmin rengi ve görsel stili</h2>
+  <div class="ms" data-ms data-name="color_style">
+    <span class="ms-label">Renk filtresi</span>
+    <div class="ms-box"><div class="ms-chips"></div><input class="ms-input" type="text" maxlength="100" placeholder="Renk stili ara veya yaz..." aria-label="Renk stili ara"><button type="button" class="ms-arrow" aria-label="Seçenekleri aç/kapat" aria-expanded="false">▼</button></div>
+    <div class="ms-panel"><div class="ms-panel-head"><button type="button" class="ms-select-all" data-state="">Tümünü seç</button></div><div class="ms-options"></div><div class="ms-suggestions"></div></div>
+    <div class="ms-extra"><label><input type="checkbox" class="ms-conflict"> Çakışan filmleri dahil et</label></div>
+  </div>
+</section>
+
+<section>
+  <h2>Oransal Seçimler</h2>
+  <div class="ratio-row">
+    <div class="ratio-head"><label><input type="checkbox" id="enableLight"> Işık Seçimi</label><span class="ratio-value" id="val-dayRatio" aria-live="polite">%50</span></div>
+    <div class="ratio-label" id="lbl-dayRatio">en az %50 gündüz, en çok %50 gece</div>
+    <input class="ratio-slider" type="range" id="dayRatio" min="0" max="100" value="50" disabled aria-label="Gündüz oranı">
+  </div>
+  <div class="ratio-row">
+    <div class="ratio-head"><label><input type="checkbox" id="enablePlace"> Mekân Yeri Seçimi</label><span class="ratio-value" id="val-outdoorRatio" aria-live="polite">%50</span></div>
+    <div class="ratio-label" id="lbl-outdoorRatio">en az %50 dış mekân, en çok %50 iç mekân</div>
+    <input class="ratio-slider" type="range" id="outdoorRatio" min="0" max="100" value="50" disabled aria-label="Dış mekân oranı">
+  </div>
+  <div class="ratio-row">
+    <div class="ratio-head"><label><input type="checkbox" id="enableDialogue"> Konuşma Yoğunluğu</label><span class="ratio-value" id="val-dialogueDensity" aria-live="polite">%50</span></div>
+    <div class="ratio-label" id="lbl-dialogueDensity">en az %50 yoğun konuşma, en çok %50 sessiz</div>
+    <input class="ratio-slider" type="range" id="dialogueDensity" min="0" max="100" value="50" disabled aria-label="Diyalog yoğunluğu">
+  </div>
+</section>
+
+<section>
+  <h2>Mekân sayısı</h2>
+  <div class="score-grid">
+    <div class="score-field"><label for="locationMin">En az mekân sayısı</label><input type="number" id="locationMin" min="0" step="1" placeholder="0"></div>
+    <div class="score-field"><label for="locationMax">En çok mekân sayısı</label><input type="number" id="locationMax" min="0" step="1" placeholder="—"></div>
+  </div>
+</section>
+
+<section>
+  <h2>Hikâyedeki karakter sayısı</h2>
+  <div class="score-grid">
+    <div class="score-field"><label for="charMainMin">Ana karakter (en az)</label><input type="number" id="charMainMin" min="0" step="1"></div>
+    <div class="score-field"><label for="charMainMax">Ana karakter (en çok)</label><input type="number" id="charMainMax" min="0" step="1"></div>
+    <div class="score-field"><label for="charSuppMin">Yan karakter (en az)</label><input type="number" id="charSuppMin" min="0" step="1"></div>
+    <div class="score-field"><label for="charSuppMax">Yan karakter (en çok)</label><input type="number" id="charSuppMax" min="0" step="1"></div>
+    <div class="score-field"><label for="charExtraMin">Figüran (en az)</label><input type="number" id="charExtraMin" min="0" step="1"></div>
+    <div class="score-field"><label for="charExtraMax">Figüran (en çok)</label><input type="number" id="charExtraMax" min="0" step="1"></div>
+  </div>
+</section>
+
+<details class="collapsible-section">
+  <summary>Aile Rehberi</summary>
+  <div><div id="familyList"></div></div>
+</details>
+
+<section>
+  <h2>Hariç tutulacak filmler</h2>
+  <div class="csv-row" style="flex-direction:column;align-items:stretch;gap:4px;">
+    <label style="display:flex;align-items:center;gap:6px;"><input type="file" id="csvWatched1" accept=".csv,text/csv"><span style="font-size:0.72rem;color:#9ca3af;">(İzlenmişler)</span></label>
+    <label style="display:flex;align-items:center;gap:6px;"><input type="file" id="csvWatched2" accept=".csv,text/csv"><span style="font-size:0.72rem;color:#9ca3af;">(İzlenecekler)</span></label>
+    <label style="display:flex;align-items:center;gap:6px;"><input type="file" id="csvWatched3" accept=".csv,text/csv"><span style="font-size:0.72rem;color:#9ca3af;">(İzlenmeyecekler)</span></label>
+    <button type="button" id="csvClear">✕ Tümünü iptal et</button>
+    <span id="csvStatus" role="status" aria-live="polite">CSV yüklenmedi.</span>
+  </div>
+  <div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--card-border);">
+    <label class="checkbox-row"><input type="checkbox" id="excludeWatched" checked> İzlenmişleri hariç tut</label>
+    <label class="checkbox-row"><input type="checkbox" id="excludeWant" checked> İzlenecekleri hariç tut</label>
+    <label class="checkbox-row"><input type="checkbox" id="excludeWont" checked> İzlenmeyecekleri hariç tut</label>
+  </div>
+</section>
+
+<section>
+  <h2>Arama</h2>
+  <div class="ai-instruction-box" style="margin:10px 0;padding:10px;border:1px solid var(--card-border);border-radius:8px;">
+    <label for="aiInstruction" style="display:block;font-weight:600;margin-bottom:6px;">Yapay zekaya özel talimat</label>
+    <textarea id="aiInstruction" maxlength="300" rows="3" placeholder="Yapay zekanın film değerlendirmesinde dikkate almasını istediğiniz özel talimatı yazın (en fazla 300 karakter)." style="width:100%;box-sizing:border-box;resize:vertical;"></textarea>
+    <div style="display:flex;justify-content:flex-end;font-size:0.72rem;color:var(--text-muted);"><span id="aiInstructionCount">0/300</span></div>
+  </div>
+  <button type="button" id="clearAllBtn">Tüm filtreleri temizle</button>
+  <fieldset class="search-mode">
+    <legend>Arama modu</legend>
+    <div class="search-mode-layout">
+      <div class="search-mode-options">
+        <label><input type="checkbox" id="useAI" checked> Yapay zekalar</label>
+        <label><input type="checkbox" id="useWebResearch" checked> Arama servisleri</label>
+        <label><input type="checkbox" id="scanCacheFirst" checked> Önce önbelleği tara</label>
+      </div>
+      <div class="search-page-size-box" aria-label="Sayfa boyutu">
+        <span>Sayfa</span>
+        <span>boyutu</span>
+        <select id="pageSize" class="search-page-size-select" aria-label="Sayfa boyutu"><option value="10">10</option><option value="20">20</option><option value="30">30</option><option value="50">50</option><option value="100">100</option></select>
+      </div>
+      <p class="search-mode-hint" id="modeHint" aria-live="polite">Mod seçimi yükleniyor...</p>
+    </div>
+  </fieldset>
+  <button type="button" id="searchBtn">Ara</button>
+  <div id="results" style="margin-top:16px;"></div>
+</section>
+
+
+
+</main>
+<script src="app-priorities.js" defer></script>
+<script src="app-defs.js" defer></script>
+<script src="app-taxonomy.subgenres.js" defer></script>
+<script src="app-taxonomy.tropes.js" defer></script>
+<script src="app-taxonomy.themes.js" defer></script>
+<script src="app-taxonomy.js" defer></script>
+<script src="app-ms.js" defer></script>
+<script src="app-render.js" defer></script>
+
+<script src="app-2.js" defer></script>
+<script src="user-ui1.js" defer></script>
+<script src="user-ui2.js" defer></script>
+<script src="user-ui3.js" defer></script>
+<script src="user-ui4.js" defer></script>
+<script src="diagnostics.js" defer></script>
+</body>
+</html>
