@@ -8,6 +8,7 @@ const THUMB_MAX_BYTES = 20 * 1024;
 const thumbCache = new Map();
 
 const ALLOWED_ORIGINS = new Set([
+  "https://vefaeser.github.io"
   "https://vefaeser-kestiktest.static.hf.space"
 ]);
 
