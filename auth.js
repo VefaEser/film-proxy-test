@@ -24,7 +24,7 @@ const ALLOWED_ORIGINS = new Set([
   "https://film-proxy.vercel.app",
 
   // Test
-  "https://vefaeser.github.io"
+  "https://vefaeser.github.io",
   "https://vefaeser-kestiktest.static.hf.space",
   "https://film-proxy-test.vercel.app"
 ]);
