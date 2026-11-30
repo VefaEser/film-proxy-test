@@ -1,0 +1,82 @@
+name: Backend Code Validation
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backend-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: JavaScript Syntax and Configuration
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate JSON configuration files
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for file in package.json vercel.json; do
+            if [ -f "$file" ]; then
+              echo "Checking $file"
+              node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$file"
+            fi
+          done
+
+          echo "JSON validation passed."
+
+      - name: Check JavaScript syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          count=0
+          failed=0
+
+          while IFS= read -r -d '' file; do
+            count=$((count + 1))
+            echo "Checking: $file"
+
+            if ! node --check "$file"; then
+              failed=$((failed + 1))
+              echo "::error file=$file::JavaScript syntax error"
+            fi
+          done < <(
+            find . \
+              -type d \( -name node_modules -o -name .git \) -prune -o \
+              -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' \) \
+              -print0
+          )
+
+          echo "Checked files: $count"
+          echo "Failed files: $failed"
+
+          if [ "$count" -eq 0 ]; then
+            echo "::error::No JavaScript files found."
+            exit 1
+          fi
+
+          if [ "$failed" -gt 0 ]; then
+            exit 1
+          fi
+
+          echo "All JavaScript syntax checks passed."
