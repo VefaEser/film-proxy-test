@@ -30,7 +30,7 @@ jobs:
         with:
           node-version: 22
 
-      - name: Validate JSON configuration files
+      - name: Validate JSON configuration
         shell: bash
         run: |
           set -euo pipefail
@@ -44,22 +44,52 @@ jobs:
 
           echo "JSON validation passed."
 
-      - name: Check JavaScript syntax
+      - name: Check JavaScript syntax with detailed errors
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
 
           count=0
           failed=0
 
           while IFS= read -r -d '' file; do
             count=$((count + 1))
-            echo "Checking: $file"
 
-            if ! node --check "$file"; then
+            echo ""
+            echo "=========================================="
+            echo "CHECKING: $file"
+            echo "=========================================="
+
+            output=$(node --check "$file" 2>&1)
+            status=$?
+
+            if [ "$status" -ne 0 ]; then
               failed=$((failed + 1))
+
               echo "::error file=$file::JavaScript syntax error"
+              echo "HATA DOSYASI: $file"
+              echo "NODE EXIT CODE: $status"
+              echo ""
+              echo "TAM HATA MESAJI:"
+              printf '%s\n' "$output"
+
+              echo ""
+              echo "HATA SATIRI TESPİTİ:"
+
+              line=$(printf '%s\n' "$output" | grep -oE ':[0-9]+(:[0-9]+)?$' | head -n 1 | tr -d ':' | cut -d ':' -f 1 || true)
+
+              if [[ "$line" =~ ^[0-9]+$ ]]; then
+                echo "Satır: $line"
+                start=$((line > 3 ? line - 3 : 1))
+                end=$((line + 3))
+                nl -ba "$file" | sed -n "${start},${end}p"
+              else
+                echo "Satır numarası otomatik bulunamadı."
+              fi
+            else
+              echo "SONUÇ: BAŞARILI"
             fi
+
           done < <(
             find . \
               -type d \( -name node_modules -o -name .git \) -prune -o \
@@ -67,16 +97,20 @@ jobs:
               -print0
           )
 
-          echo "Checked files: $count"
-          echo "Failed files: $failed"
+          echo ""
+          echo "=========================================="
+          echo "TOPLAM DOSYA: $count"
+          echo "HATALI DOSYA: $failed"
+          echo "=========================================="
 
           if [ "$count" -eq 0 ]; then
-            echo "::error::No JavaScript files found."
+            echo "::error::JavaScript dosyası bulunamadı."
             exit 1
           fi
 
           if [ "$failed" -gt 0 ]; then
+            echo "::error::$failed JavaScript dosyasında sözdizimi hatası bulundu."
             exit 1
           fi
 
-          echo "All JavaScript syntax checks passed."
+          echo "Bütün JavaScript kontrolleri başarılı."
