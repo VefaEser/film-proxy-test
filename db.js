@@ -296,7 +296,23 @@ export async function putProfileRow(env, movieId, title, year, data, refreshed =
   const refreshedAt = refreshed ? now : null;
   const safeTitle = title || data?.title || data?.original_title || data?.name || null;
   const safeYear = year || yearOf(data) || null;
-  const dataJSON = serializeJSON(data, "Movie profile");
+  const existing = await getProfileRow(env, movieId);
+  const mergePreservingEvidence = (oldValue, newValue, path = "") => {
+    if (newValue === null || newValue === undefined || newValue === "") return oldValue;
+    if (Array.isArray(newValue)) return newValue.length ? newValue : (oldValue ?? newValue);
+    if (newValue && typeof newValue === "object") {
+      const out = { ...(oldValue && typeof oldValue === "object" && !Array.isArray(oldValue) ? oldValue : {}) };
+      for (const [key, value] of Object.entries(newValue)) {
+        const childPath = path ? `${path}.${key}` : key;
+        if (childPath === "family_content.sex_nudity.intensity" && out[key] != null && value != null && out[key] !== value) continue;
+        out[key] = mergePreservingEvidence(out[key], value, childPath);
+      }
+      return out;
+    }
+    return newValue;
+  };
+  const safeData = existing?.data ? mergePreservingEvidence(existing.data, data) : data;
+  const dataJSON = serializeJSON(safeData, "Movie profile");
 
   await db.prepare(`INSERT INTO movie_profiles
     (movie_id, title, year, data_json, created_at, updated_at, last_refreshed_at)
