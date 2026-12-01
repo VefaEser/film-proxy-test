@@ -236,7 +236,7 @@ function matchLanguage(profile, filterObj, languageOnlyOriginal) {
     const matched = filterObj.include.filter(x => {
       const v = norm(x.id || x.label);
       if (languageOnlyOriginal) return orig === v;
-      return allLangs.has(v) || [...allLangs].some(h => h.includes(v) || v.includes(h));
+      return allLangs.has(v);
     });
     if (matched.length === 0) {
       if (!allLangs.size) return { match: true, unknown: true, reasons: ["Dil bilgisi bilinmiyor"] };
@@ -265,6 +265,17 @@ function passesLocalFilters(profile, filters) {
   if (filters.yearMin != null && year != null && year < filters.yearMin) return false;
   if (filters.yearMax != null && year != null && year > filters.yearMax) return false;
   const runtime = toNum(profile.runtime);
+  const tmdbRating = toNum(profile.vote_average);
+  if (filters.tmdbMin > 0 || filters.tmdbMax < 10) {
+    if (tmdbRating == null) { if (!includeUnknown) return false; }
+    else if ((filters.tmdbMin > 0 && tmdbRating < filters.tmdbMin) || (filters.tmdbMax < 10 && tmdbRating > filters.tmdbMax)) return false;
+  }
+  const tmdbVotes = toNum(profile.vote_count);
+  const tmdbVotesMin = Number(filters.tmdbVotesMin) || 0;
+  if (tmdbVotesMin > 0) {
+    if (tmdbVotes == null) { if (!includeUnknown) return false; }
+    else if (tmdbVotes < tmdbVotesMin) return false;
+  }
   if (filters.runtimeMin != null && runtime != null && runtime < filters.runtimeMin) return false;
   if (filters.runtimeMax != null && runtime != null && runtime > filters.runtimeMax) return false;
   if (filters.metascoreMin != null || filters.metascoreMax != null) { const v = toNum(profile.metascore); if (v == null) { if (!includeUnknown) return false; } else if ((filters.metascoreMin != null && v < filters.metascoreMin) || (filters.metascoreMax != null && v > filters.metascoreMax)) return false; }
@@ -280,8 +291,13 @@ function passesLocalFilters(profile, filters) {
   }
   if (Array.isArray(filters.streamingCustom) && filters.streamingCustom.length) {
     const results = Array.isArray(profile.streaming_custom_results) ? profile.streaming_custom_results : [];
-    const allMatched = filters.streamingCustom.every(name => results.some(r => r.matched === true && norm(r.platform) === norm(name)));
-    if (!allMatched) { if (!includeUnknown || results.length) return false; }
+    const byPlatform = new Map(results.map(r => [norm(r.platform), r]));
+    const selected = filters.streamingCustom.map(name => byPlatform.get(norm(name)));
+    const anyMatched = selected.some(r => r?.status === "matched" || r?.matched === true);
+    if (!anyMatched) {
+      const allConfirmedNoMatch = selected.length > 0 && selected.every(r => r?.status === "not_matched");
+      if (allConfirmedNoMatch || !includeUnknown) return false;
+    }
   }
   if (filters.rated) { const r = matchRated(profile.rated, filters.rated); if (!r.match) return false; if (r.unknown && !includeUnknown) return false; }
   if (filters.award) { const r = matchAwards(profile.awards_ids, filters.award, "win"); if (!r.match) return false; if (r.unknown && !includeUnknown) return false; }

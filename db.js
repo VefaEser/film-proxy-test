@@ -446,6 +446,60 @@ export async function putProfileRowsBatch(env, entries, refreshed = false) {
   const now = Math.floor(Date.now() / 1000);
   const refreshedAt = refreshed ? now : null;
 
+  // Önce mevcut profilleri oku. Okuma başarısızsa yazma işlemi başlamaz.
+  const existingById = new Map();
+  const uniqueIds = [...new Set(entries.map(entry => entry?.movieId).filter(Boolean))];
+
+  for (let i = 0; i < uniqueIds.length; i += 500) {
+    const ids = uniqueIds.slice(i, i + 500);
+    const placeholders = ids.map(() => "?").join(",");
+    const { results } = await db.prepare(
+      `SELECT movie_id, data_json
+       FROM movie_profiles WHERE movie_id IN (${placeholders})`
+    ).bind(...ids).all();
+
+    for (const row of results || []) {
+      existingById.set(row.movie_id, safeJSON(row.data_json, {}) || {});
+    }
+  }
+
+  const mergePreservingEvidence = (oldValue, newValue, path = "") => {
+    if (newValue === null || newValue === undefined || newValue === "") {
+      return oldValue;
+    }
+
+    if (Array.isArray(newValue)) {
+      return newValue.length ? newValue : (oldValue ?? newValue);
+    }
+
+    if (newValue && typeof newValue === "object") {
+      const out = {
+        ...(oldValue && typeof oldValue === "object" && !Array.isArray(oldValue)
+          ? oldValue
+          : {})
+      };
+
+      for (const [key, value] of Object.entries(newValue)) {
+        const childPath = path ? `${path}.${key}` : key;
+
+        if (
+          childPath === "family_content.sex_nudity.intensity" &&
+          out[key] != null &&
+          value != null &&
+          out[key] !== value
+        ) {
+          continue;
+        }
+
+        out[key] = mergePreservingEvidence(out[key], value, childPath);
+      }
+
+      return out;
+    }
+
+    return newValue;
+  };
+
   const statements = entries.map((entry, index) => {
     if (!entry?.movieId) {
       throw new TypeError(`entries[${index}].movieId is required.`);
@@ -453,7 +507,16 @@ export async function putProfileRowsBatch(env, entries, refreshed = false) {
 
     const safeTitle = entry.title || entry.data?.title || entry.data?.original_title || null;
     const safeYear = entry.year || yearOf(entry.data) || null;
-    const dataJSON = serializeJSON(entry.data, `Profile data at entries[${index}]`);
+
+    const oldData = existingById.get(entry.movieId);
+    const safeData = oldData !== undefined
+      ? mergePreservingEvidence(oldData, entry.data)
+      : entry.data;
+
+    const dataJSON = serializeJSON(
+      safeData,
+      `Profile data at entries[${index}]`
+    );
 
     return db.prepare(`INSERT INTO movie_profiles
       (movie_id, title, year, data_json, created_at, updated_at, last_refreshed_at)

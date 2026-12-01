@@ -415,20 +415,10 @@ export async function handleResearchStream(env, body, controller, signal) {
     );
 
     const needMetatake = needMetatakeForNarrative;
-    const externalPerMovie = (needFilmMap ? 1 : 0) + (needMetatake ? 3 : 0);
-    const perMovie = 2 + externalPerMovie;
-    // Cloudflare Free plan subrequest limit is per Worker invocation.
-    // Keep each research request intentionally small; the frontend sends
-    // the remaining candidates in subsequent invocations.
-    const budget = 36;
-    const fixedOverhead = 10;
-
-    const maxSafeBatch = Math.max(
-      3,
-      Math.floor((budget - fixedOverhead) / Math.max(1, perMovie))
-    );
-
-    const effectiveBatch = Math.min(1, maxSafeBatch);
+    // Vercel'e geçiş sonrası Cloudflare Worker alt-istek bütçesi geçerli değil.
+    // Tek bir araştırma isteğinde en fazla 10 film işle; kaynak/API limitleri
+    // için zenginleştirme eşzamanlılığı ayrıca sınırlandırılmıştır.
+    const effectiveBatch = 10;
     const movies = Array.isArray(body.movies)
       ? body.movies.slice(0, effectiveBatch)
       : [];
@@ -483,6 +473,10 @@ export async function handleResearchStream(env, body, controller, signal) {
       const existing = profilesMap.get(movieId);
       const fieldRows = fieldsMap.get(movieId) || [];
       const profile = { ...(existing?.data || {}) };
+
+      if (typeof profile.adult !== "boolean" && typeof movie.adult === "boolean") {
+        profile.adult = movie.adult;
+      }
 
       if (!profile.vote_average && movie.vote_average != null) {
         profile.vote_average = movie.vote_average;
@@ -686,6 +680,10 @@ export async function handleResearchStream(env, body, controller, signal) {
 
       const forced = new Set(p.staleDeterministic);
 
+      if (filters.adult != null && typeof p.profile.adult !== "boolean") {
+        forced.add("adult");
+      }
+
       if (
         filters.company &&
         (!Array.isArray(p.profile.production_companies_ids) ||
@@ -762,8 +760,11 @@ export async function handleResearchStream(env, body, controller, signal) {
           );
 
           Object.assign(p.profile, classic.updates);
-          if (Array.isArray(filters.streamingCustom) && filters.streamingCustom.length && settings.useWebResearch) {
-            p.profile.streaming_custom_results = await enrichCustomStreaming(env, p.movie, filters.streamingCustom, settings.useAI, signal);
+          if (Array.isArray(filters.streamingCustom) && filters.streamingCustom.length) {
+            p.profile.streaming_custom_results = await enrichCustomStreaming(
+              env, p.movie, filters.streamingCustom, settings.useAI, signal
+            );
+            p.dirty = true;
           }
 
           if (classic.errors?.length) {
@@ -977,6 +978,11 @@ export async function handleResearchStream(env, body, controller, signal) {
           await putFieldRowsBatch(env, wikiCovered);
         }
       }
+    }
+
+    // Son zenginleştirmelerden sonra filtre profilini güncelle.
+    for (const p of prepared) {
+      p.filterProfile = withVisualEvidence(p.profile, visualProfilesMap.get(p.movieId));
     }
 
     // Taxonomy alanları yerel ilk elemede atlanır.
@@ -1567,6 +1573,7 @@ export async function handleMovieDetails(env, body, signal) {
 
   const forceAll = body.forceAll === true;
   const forceTaxonomy = body.forceTaxonomy === true;
+  const aiInstruction = typeof body.aiInstruction === "string" ? body.aiInstruction.trim().slice(0, 300) : "";
   const movieId = movieKey(movie);
 
   const existing = await getProfileRow(env, movieId);

@@ -571,13 +571,13 @@ export async function tmdbRoute(env, url, signal) {
   if (path === "/configuration/languages") return tmdb(env, path, {}, signal);
   if (path === "/watch/providers/movie") return tmdb(env, path, { language: url.searchParams.get("language") || "tr-TR", watch_region: url.searchParams.get("watch_region") || "TR" }, signal);
   if (path === "/configuration/countries") return tmdb(env, path, { language: url.searchParams.get("language") || "tr-TR" }, signal);
-  if (path === "/search/movie") return tmdb(env, path, { query: url.searchParams.get("query") || "", language: url.searchParams.get("language") || "tr-TR", page: url.searchParams.get("page") || 1, include_adult: "false" }, signal);
+  if (path === "/search/movie") return tmdb(env, path, { query: url.searchParams.get("query") || "", language: url.searchParams.get("language") || "tr-TR", page: url.searchParams.get("page") || 1, include_adult: url.searchParams.get("include_adult") === "true" ? "true" : "false" }, signal);
   if (path === "/search/person") return tmdb(env, path, { query: url.searchParams.get("query") || "", language: url.searchParams.get("language") || "tr-TR", page: url.searchParams.get("page") || 1, include_adult: "false" }, signal);
   if (path === "/search/company") return tmdb(env, path, { query: url.searchParams.get("query") || "", page: url.searchParams.get("page") || 1 }, signal);
   if (path === "/search/keyword") return tmdb(env, path, { query: url.searchParams.get("query") || "", page: url.searchParams.get("page") || 1 }, signal);
   if (path === "/person/popular") return tmdb(env, path, { language: url.searchParams.get("language") || "tr-TR", page: url.searchParams.get("page") || 1 }, signal);
   if (path === "/discover/movie") {
-    const allowed = ["language","sort_by","vote_average.gte","vote_average.lte","vote_count.gte","page","primary_release_date.gte","primary_release_date.lte","with_genres","without_genres","with_original_language","with_origin_country","with_runtime.gte","with_runtime.lte","with_text_query","with_companies","with_keywords","without_companies","without_keywords","with_cast","with_crew","with_people","with_release_type","release_date.gte","release_date.lte","with_watch_providers","with_status"];
+    const allowed = ["language","sort_by","vote_average.gte","vote_average.lte","vote_count.gte","page","primary_release_date.gte","primary_release_date.lte","with_genres","without_genres","with_original_language","with_origin_country","with_runtime.gte","with_runtime.lte","with_text_query","with_companies","with_keywords","without_companies","without_keywords","with_cast","with_crew","with_people","with_release_type","release_date.gte","release_date.lte","with_watch_providers","with_status","include_adult"];
     const params = {}; for (const k of allowed) if (url.searchParams.has(k)) params[k] = url.searchParams.get(k);
     return tmdb(env, path, params, signal);
   }

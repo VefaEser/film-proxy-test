@@ -69,7 +69,7 @@ export async function enrichClassic(env, movie, staleFields, outerSignal) {
       if (need.has("watch_providers")) {
         try {
           const wp = await tmdb(env, `/movie/${movie.id}/watch/providers`, {}, outerSignal);
-          const tr = wp.results?.TR || wp.results?.US || null;
+          const tr = wp.results?.TR || null;
           const all = tr ? [...(tr.flatrate || []), ...(tr.free || []), ...(tr.ads || []), ...(tr.rent || []), ...(tr.buy || [])] : [];
           const uniq = new Map();
           for (const x of all) if (x?.provider_id && !uniq.has(String(x.provider_id))) uniq.set(String(x.provider_id), { id: x.provider_id, name: x.provider_name, logo_path: x.logo_path || null, link: tr?.link || null, types: [ ...(tr?.flatrate || []).some(y => y.provider_id === x.provider_id) ? ["subscription"] : [], ...(tr?.free || []).some(y => y.provider_id === x.provider_id) ? ["free"] : [], ...(tr?.ads || []).some(y => y.provider_id === x.provider_id) ? ["ads"] : [], ...(tr?.rent || []).some(y => y.provider_id === x.provider_id) ? ["rent"] : [], ...(tr?.buy || []).some(y => y.provider_id === x.provider_id) ? ["buy"] : [] ] });
@@ -190,7 +190,7 @@ export function sanitizePeopleField(val) {
 
 
 export async function enrichCustomStreaming(env, movie, platformNames, useAI, outerSignal) {
-  const platforms = [...new Set((Array.isArray(platformNames) ? platformNames : []).map(x => String(x || "").trim()).filter(Boolean))].slice(0, 8);
+  const platforms = [...new Set((Array.isArray(platformNames) ? platformNames : []).map(x => String(x || "").trim()).filter(Boolean))];
   if (!platforms.length) return [];
   const original = movie.original_title || movie.title || "";
   const localized = movie.title || original;
@@ -199,15 +199,22 @@ export async function enrichCustomStreaming(env, movie, platformNames, useAI, ou
   for (const platform of platforms) {
     const queries = [...new Set([`${original} ${year} ${platform} watch stream`, `${localized} ${year} ${platform} izle`].map(x => x.trim()).filter(Boolean))];
     const allResults = [];
+    let completedSearches = 0;
+    let searchErrors = 0;
     for (const query of queries) {
       try {
         const data = await tavilySearch(env, query, outerSignal);
+        completedSearches++;
         for (const item of data.results || []) {
           if (item?.url && !allResults.some(x => x.url === item.url)) allResults.push({ title: item.title || "", url: item.url, content: String(item.content || "").slice(0, 700) });
         }
-      } catch (e) { console.warn("custom streaming search:", platform, e.message); }
+      } catch (e) {
+        searchErrors++;
+        console.warn("custom streaming search:", platform, e.message);
+      }
     }
     let match = null;
+    let aiEvaluated = false;
     if (useAI && allResults.length) {
       try {
         const prompt = `Film: ${original} (${year}). Yerel adı: ${localized}. İzleme platformu: ${platform}.
@@ -216,13 +223,29 @@ SONUÇLAR: ${JSON.stringify(allResults).slice(0, 9000)}`;
         const raw = await callLLMWithFallback(env, prompt, 350, false, outerSignal, { method: "custom_streaming_match", hasSemantic: false, maxAttempts: 2, timeoutMs: 18000 });
         const m = String(raw || "").match(/\{[\s\S]*\}/);
         const parsed = m ? JSON.parse(m[0]) : null;
-        if (parsed?.matched === true && allResults.some(x => x.url === parsed.url)) match = { url: parsed.url, reason: String(parsed.reason || "") };
-      } catch (e) { console.warn("custom streaming AI:", platform, e.message); }
+        if (parsed?.matched === false) {
+          aiEvaluated = true;
+        } else if (parsed?.matched === true && allResults.some(x => x.url === parsed.url)) {
+          aiEvaluated = true;
+          match = { url: parsed.url, reason: String(parsed.reason || "") };
+        }
+      } catch (e) {
+        console.warn("custom streaming AI:", platform, e.message);
+      }
     }
-    out.push({ platform, matched: !!match, url: match?.url || null, reason: match?.reason || null,
+    const status = match
+      ? "matched"
+      : aiEvaluated && searchErrors === 0
+        ? "not_matched"
+        : completedSearches === 0
+          ? "error"
+          : searchErrors > 0 || allResults.length > 0 || aiEvaluated
+            ? "inconclusive"
+            : "no_results";
+    out.push({ platform, matched: !!match, status, url: match?.url || null, reason: match?.reason || null,
       google_original: `https://www.google.com/search?q=${encodeURIComponent(`${original} ${year} ${platform}`.trim())}`,
       google_localized: `https://www.google.com/search?q=${encodeURIComponent(`${localized} ${year} ${platform}`.trim())}`,
-      searched: allResults.length > 0 });
+      searched: completedSearches > 0, completed_searches: completedSearches, search_errors: searchErrors, ai_evaluated: aiEvaluated });
   }
   return out;
 }

@@ -7,7 +7,7 @@
 import { TAXONOMY_VERSION, SUBGENRES, TROPES, THEMES } from "./taxonomy.config.js";
 
 const days = (n) => n * 86400;
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 export const FILTER_CACHE_VERSION = Object.freeze({ schema: SCHEMA_VERSION, taxonomy: TAXONOMY_VERSION });
 
 export const CHARACTER_TRAITS_LIST = [
