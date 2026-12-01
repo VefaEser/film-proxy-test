@@ -1,5 +1,28 @@
 // research.js — Faz D fix: afterLocal skipTaxonomy + zengin AI payload
 import { FIELD_DEFS, FIELD_RULES, SEMANTIC_FIELDS, LLM_FIELDS, CHARACTER_TRAITS_LIST, STORY_DIMENSIONS_LIST, TAXONOMY_LLM_FIELDS, SCHEMA_VERSION, TAXONOMY_VERSION } from "./fields.config.js";
+
+const STORY_DIMENSION_SLUGS = new Set(["has_sequel", "is_sequel", "series_sequel", "series_prequel", "series_spinoff", "reboot", "film_franchise", "remake", "similar_script_version", "same_plot_diff_script", "same_plot_diff_angle"]);
+function mergeRelatedFilmLists(detailList, relatedList) {
+  const details = Array.isArray(detailList) ? detailList : [];
+  const related = Array.isArray(relatedList) ? relatedList : (typeof relatedList === "string" ? [relatedList] : []);
+  const merged = new Map();
+  for (const raw of [...details, ...related]) {
+    const item = typeof raw === "string" ? { title: raw } : (raw && typeof raw === "object" ? raw : null);
+    if (!item) continue;
+    const title = String(item.title || item.original_title || item.name || item.film_title || "").trim();
+    if (!title || STORY_DIMENSION_SLUGS.has(title.toLowerCase())) continue;
+    if (/^[a-z][a-z0-9_]{2,}$/.test(title) && title.includes("_")) continue;
+    const year = item.year == null ? null : String(item.year).slice(0, 4);
+    const titleKey = title.toLowerCase();
+    const previous = [...merged.values()].find(x => x.title.toLowerCase() === titleKey && (!year || !x.year || String(x.year) === year));
+    if (!previous) merged.set(`${titleKey}::${year || ""}`, { title, ...(year ? { year: Number(year) || year } : {}), ...(item.reason || item.relation || item.description ? { reason: String(item.reason || item.relation || item.description) } : {}) });
+    else {
+      if (!previous.year && year) previous.year = Number(year) || year;
+      if (!previous.reason && (item.reason || item.relation || item.description)) previous.reason = String(item.reason || item.relation || item.description);
+    }
+  }
+  return [...merged.values()].slice(0, 20);
+}
 import { isValidSlugForCategory } from "./taxonomy.config.js";
 import { getProfileRowsBatch, getFieldRowsBatch, getFieldRows, putFieldRowsBatch, putProfileRowsBatch, putFieldRows, putProfileRow, getProfileRow, findStaleFields, movieKey, yearOf, getVerdictsBatch, putVerdictsBatch, putFilterCacheStat, getFilmmapCache, getMetatakeExtendedCache, getSiteRatingForMovie, getSiteRatingsBatch, getVisualProfilesBatch } from "./db.js";
 import { callLLMWithFallback, getPromptTemplate } from "./llm.js";
@@ -414,7 +437,8 @@ export async function handleResearchStream(env, body, controller, signal) {
       filters.related_films?.exclude?.length
     );
 
-    const needMetatake = needMetatakeForNarrative;
+    // Kart yenilemesinde de AI ilişkileri ile Metatake ilişkili filmlerini birleştir.
+    const needMetatake = needMetatakeForNarrative || body.forceAll === true;
     // Vercel'e geçiş sonrası Cloudflare Worker alt-istek bütçesi geçerli değil.
     // Tek bir araştırma isteğinde en fazla 10 film işle; kaynak/API limitleri
     // için zenginleştirme eşzamanlılığı ayrıca sınırlandırılmıştır.
@@ -623,12 +647,19 @@ export async function handleResearchStream(env, body, controller, signal) {
             profileChanged = true;
           }
 
-          if (
-            mt.kindred_films?.length &&
-            (!p.profile.related_films || !p.profile.related_films.length)
-          ) {
+          if (mt.kindred_films?.length && (!p.profile.related_films || !p.profile.related_films.length)) {
             p.profile.related_films = mt.kindred_films;
             profileChanged = true;
+          }
+          if (mt.kindred_full?.length || mt.kindred_films?.length) {
+            const combinedRelated = mergeRelatedFilmLists(
+              p.profile.related_films_detail,
+              mt.kindred_full?.length ? mt.kindred_full : mt.kindred_films
+            );
+            if (combinedRelated.length && JSON.stringify(combinedRelated) !== JSON.stringify(p.profile.related_films_detail || [])) {
+              p.profile.related_films_detail = combinedRelated;
+              profileChanged = true;
+            }
           }
 
           if (mt.awards?.length) {
@@ -812,9 +843,9 @@ export async function handleResearchStream(env, body, controller, signal) {
       }
     }
 
-    if (filters.dialogueDensityMin != null) {
+    if (filters.dialogueDensityMin != null || forceAll) {
       const subtitleTargets = prepared.filter(
-        p => p.profile.dialogue_density == null || !settings.useAI
+        p => forceAll || p.profile.dialogue_density == null || !settings.useAI
       );
 
       if (subtitleTargets.length) {
@@ -1467,11 +1498,10 @@ export async function handleResearchStream(env, body, controller, signal) {
           location_count: locInfo.count,
           location_count_estimated: locInfo.estimated,
           location_count_source: locInfo.source,
-          related_films_detail: Array.isArray(p.profile.related_films_detail)
-            ? p.profile.related_films_detail
-            : (Array.isArray(p.profile.related_films)
-              ? p.profile.related_films
-              : []),
+          related_films_detail: mergeRelatedFilmLists(
+            p.profile.related_films_detail,
+            p.profile.related_films
+          ),
           color_style: Array.isArray(p.profile.color_style)
             ? p.profile.color_style
             : null,
@@ -1689,12 +1719,19 @@ export async function handleMovieDetails(env, body, signal) {
       dirty = true;
     }
 
-    if (
-      mt.kindred_films?.length &&
-      (!profile.related_films || !profile.related_films.length)
-    ) {
+    if (mt.kindred_films?.length && (!profile.related_films || !profile.related_films.length)) {
       profile.related_films = mt.kindred_films;
       dirty = true;
+    }
+    if (mt.kindred_full?.length || mt.kindred_films?.length) {
+      const combinedRelated = mergeRelatedFilmLists(
+        profile.related_films_detail,
+        mt.kindred_full?.length ? mt.kindred_full : mt.kindred_films
+      );
+      if (combinedRelated.length && JSON.stringify(combinedRelated) !== JSON.stringify(profile.related_films_detail || [])) {
+        profile.related_films_detail = combinedRelated;
+        dirty = true;
+      }
     }
 
     if (mt.awards?.length) {
@@ -1994,11 +2031,10 @@ export async function handleMovieDetails(env, body, signal) {
   merged.location_count_estimated = locInfo.estimated;
   merged.location_count_source = locInfo.source;
 
-  merged.related_films_detail = Array.isArray(profile.related_films_detail)
-    ? profile.related_films_detail
-    : (Array.isArray(profile.related_films)
-      ? profile.related_films
-      : []);
+  merged.related_films_detail = mergeRelatedFilmLists(
+    profile.related_films_detail,
+    profile.related_films
+  );
 
   merged.color_style = Array.isArray(profile.color_style)
     ? profile.color_style
