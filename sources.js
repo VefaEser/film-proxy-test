@@ -95,20 +95,34 @@ function omdbCacheKey(params) {
 }
 function omdbCacheGet(key) {
   if (!key) return null;
+
   const entry = omdbCache.get(key);
   if (!entry) return null;
-  if (Date.now() - entry.ts > OMDB_CACHE_TTL_MS) { omdbCache.delete(key); return null; }
+
+  if (Date.now() - entry.ts > OMDB_CACHE_TTL_MS) {
+    omdbCache.delete(key);
+    return null;
+  }
+
+  // Erişilen kaydı Map'in sonuna taşı: gerçek LRU sırası.
+  omdbCache.delete(key);
+  omdbCache.set(key, entry);
+
   return entry.data;
 }
 function omdbCacheSet(key, data) {
   if (!key || !data) return;
-  // LRU benzeri temizlik: max aşılırsa en eski 20 entry'yi sil
-  if (omdbCache.size >= OMDB_CACHE_MAX) {
-    const toDelete = [];
-    let count = 0;
-    for (const k of omdbCache.keys()) { if (count >= 20) break; toDelete.push(k); count++; }
-    for (const k of toDelete) omdbCache.delete(k);
+
+  // Aynı anahtar yeniden yazılıyorsa eski konumunu kaldır.
+  omdbCache.delete(key);
+
+  // Kapasite doluysa yalnızca en uzun süredir kullanılmayan kaydı çıkar.
+  while (omdbCache.size >= OMDB_CACHE_MAX) {
+    const oldestKey = omdbCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    omdbCache.delete(oldestKey);
   }
+
   omdbCache.set(key, { ts: Date.now(), data });
 }
 
@@ -254,27 +268,636 @@ export async function metatakeExtended(env, movie, outerSignal) {
   } catch (e) { console.warn("metatake extended:", e.message); return null; }
 }
 
-async function opensubtitlesDensity(env, movie, outerSignal) { if (!env.OPENSUBTITLES_API_KEY) return null; const imdbId = String(movie.imdbID || movie.imdb_id || "").replace(/^tt/, ""); const runtime = Number(movie.runtime) || 0; if (!imdbId || !runtime) return null; try { const base = "https://api.opensubtitles.com/api/v1"; const headers = { "Api-Key": env.OPENSUBTITLES_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`${base}/subtitles?imdb_id=${encodeURIComponent(imdbId)}&languages=en`, { headers }, "OpenSubtitles search", 15000, outerSignal); const items = Array.isArray(search?.data) ? search.data : []; if (!items.length) return null; items.sort((a, b) => Number((b.attributes?.download_count) || 0) - Number((a.attributes?.download_count) || 0)); const fileId = items[0]?.attributes?.files?.[0]?.file_id; if (!fileId) return null; if (!env.OPENSUBTITLES_USERNAME || !env.OPENSUBTITLES_PASSWORD) return null; const login = await fetchJSON(`${base}/login`, { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ username: env.OPENSUBTITLES_USERNAME, password: env.OPENSUBTITLES_PASSWORD }) }, "OpenSubtitles login", 10000, outerSignal); const token = login?.token; if (!token) return null; const dl = await fetchJSON(`${base}/download`, { method: "POST", headers: { ...headers, "Content-Type": "application/json", "Authorization": `Bearer ${token}` }, body: JSON.stringify({ file_id: fileId }) }, "OpenSubtitles download", 15000, outerSignal); const link = dl?.link; if (!link) return null; const subRes = await fetch(link, { signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const text = await subRes.text(); const plain = text.replace(/<[^>]+>/g, "").replace(/\\N/g, " ").replace(/[{][^}]*[}]/g, "").trim(); const chars = plain.length; if (chars < 100) return null; const density = Math.max(0, Math.min(100, Math.round((chars / runtime) / 10))); return { density, chars, runtime, source: "opensubtitles" }; } catch (e) { console.warn("opensubtitles:", e.message); return null; } }
-async function subsourceDensity(env, movie, outerSignal) { if (!env.SUBSOURCE_API_KEY) return null; const imdbId = String(movie.imdbID || movie.imdb_id || "").replace(/^tt/, ""); const runtime = Number(movie.runtime) || 0; if (!imdbId || !runtime) return null; try { const headers = { "X-API-Key": env.SUBSOURCE_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`https://api.subsource.net/api/v1/search?imdb=${encodeURIComponent(imdbId)}&language=en`, { headers }, "SubSource search", 15000, outerSignal); const items = Array.isArray(search?.subtitles) ? search.subtitles : (Array.isArray(search?.data) ? search.data : []); if (!items.length) return null; const best = items[0]; const downloadUrl = best?.download_url || best?.url; if (!downloadUrl) return null; const subRes = await fetch(downloadUrl, { headers, signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const text = await subRes.text(); const plain = text.replace(/<[^>]+>/g, "").replace(/\\N/g, " ").replace(/[{][^}]*[}]/g, "").trim(); const chars = plain.length; if (chars < 100) return null; const density = Math.max(0, Math.min(100, Math.round((chars / runtime) / 10))); return { density, chars, runtime, source: "subsource" }; } catch (e) { console.warn("subsource:", e.message); return null; } }
-async function subdlDensity(env, movie, outerSignal) { if (!env.SUBDL_API_KEY) return null; const imdbId = String(movie.imdbID || movie.imdb_id || "").replace(/^tt/, ""); const runtime = Number(movie.runtime) || 0; if (!imdbId || !runtime) return null; try { const headers = { "api_key": env.SUBDL_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`https://api.subdl.com/api/v1/subtitles?api_key=${encodeURIComponent(env.SUBDL_API_KEY)}&imdb_id=${encodeURIComponent(imdbId)}&languages=EN`, { headers }, "SubDL search", 15000, outerSignal); const items = Array.isArray(search?.subtitles) ? search.subtitles : (Array.isArray(search?.data) ? search.data : []); if (!items.length) return null; const best = items[0]; const link = best?.url || best?.download_url; if (!link) return null; const fullUrl = link.startsWith("http") ? link : `https://dl.subdl.com${link}`; const subRes = await fetch(fullUrl, { signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const text = await subRes.text(); const plain = text.replace(/<[^>]+>/g, "").replace(/\\N/g, " ").replace(/[{][^}]*[}]/g, "").trim(); const chars = plain.length; if (chars < 100) return null; const density = Math.max(0, Math.min(100, Math.round((chars / runtime) / 10))); return { density, chars, runtime, source: "subdl" }; } catch (e) { console.warn("subdl:", e.message); return null; } }
-export async function fetchSubtitleDensity(env, movie, outerSignal) { const chain = [subsourceDensity, subdlDensity, opensubtitlesDensity]; for (const fn of chain) { try { const r = await fn(env, movie, outerSignal); if (r && r.density != null) return r; } catch (e) { /* devam */ } } return null; }
 
-async function commonsScenes(env, movie, outerSignal) {
-  const title = movie.original_title || movie.title || "";
-  if (!title) return [];
-  const url = new URL("https://commons.wikimedia.org/w/api.php");
-  url.searchParams.set("action", "query"); url.searchParams.set("format", "json");
-  url.searchParams.set("generator", "search");
-  url.searchParams.set("gsrsearch", `filetype:bitmap "${title}" (film still OR movie scene OR screenshot)`);
-  url.searchParams.set("gsrnamespace", "6"); url.searchParams.set("gsrlimit", "50");
-  url.searchParams.set("prop", "imageinfo|categories"); url.searchParams.set("iiprop", "url|extmetadata|size");
-  url.searchParams.set("cllimit", "50"); url.searchParams.set("iiurlwidth", "640");
-  const data = await fetchJSON(url.toString(), { headers: { "User-Agent": USER_AGENT } }, "Wikimedia Commons", 18000, outerSignal);
-  const pages = Object.values(data.query?.pages || {});
-  return pages.map(p => {
-    const i = p.imageinfo?.[0] || {}, meta = i.extmetadata || {};
-    return { source: "commons", source_id: p.pageid ? `commons:${p.pageid}` : p.title, image_type: "still_frame", title: p.title || "", description: meta.ImageDescription?.value || "", categories: (Array.isArray(p.categories) ? p.categories.map(c => c.title || "").join(" ") : "") || meta.Categories?.value || "", url: i.thumburl || i.url || "", pageUrl: i.descriptionurl || "", license: meta.LicenseShortName?.value || "", attribution: meta.Artist?.value || "", width: Number(i.thumbwidth || i.width) || 0, height: Number(i.thumbheight || i.height) || 0, vote_average: 0 };
-  }).filter(x => x.url && isLikelySceneImage(x, title));
+function getRuntimeMinutes(movie = {}) {
+  const value = movie.runtime ?? movie.runtime_minutes ?? movie.Runtime;
+
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? value : 0;
+  }
+
+  const text = String(value || "").trim().toLowerCase();
+  if (!text) return 0;
+
+  // 1h 50m, 1 hour 50 minutes
+  let match = text.match(/^(\d+(?:[.,]\d+)?)\s*h(?:ours?)?\s*(\d+(?:[.,]\d+)?)?\s*m?(?:in(?:ute)?s?)?$/i);
+  if (match) {
+    const hours = Number(match[1].replace(",", "."));
+    const minutes = Number((match[2] || "0").replace(",", "."));
+    const total = hours * 60 + minutes;
+    return Number.isFinite(total) && total > 0 ? total : 0;
+  }
+
+  // 110 min, 110 minutes
+  match = text.match(/^(\d+(?:[.,]\d+)?)\s*(?:min|mins|minute|minutes)$/i);
+  if (match) {
+    const minutes = Number(match[1].replace(",", "."));
+    return Number.isFinite(minutes) && minutes > 0 ? minutes : 0;
+  }
+
+  // 1:50 biçimi
+  match = text.match(/^(\d{1,3}):(\d{1,2})$/);
+  if (match) {
+    const total = Number(match[1]) * 60 + Number(match[2]);
+    return total > 0 ? total : 0;
+  }
+
+  // Sadece sayısal dakika
+  const numeric = Number(text.replace(",", "."));
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : 0;
+}
+
+
+
+
+async function readSubtitlePlainText(response) {
+  if (!response || !response.ok) return null;
+
+  const MAX_ARCHIVE_BYTES = 25 * 1024 * 1024;
+  const MAX_TEXT_BYTES = 20 * 1024 * 1024;
+  const SUPPORTED = /\.(srt|vtt|ass|ssa|txt)$/i;
+
+  async function readStreamLimited(stream, maxBytes) {
+    if (!stream) return null;
+
+    const reader = stream.getReader();
+    const chunks = [];
+    let total = 0;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || !value.length) continue;
+
+        total += value.length;
+
+        if (total > maxBytes) {
+          try { await reader.cancel(); } catch {}
+          return null;
+        }
+
+        chunks.push(value);
+      }
+
+      const result = new Uint8Array(total);
+      let offset = 0;
+
+      for (const chunk of chunks) {
+        result.set(chunk, offset);
+        offset += chunk.length;
+      }
+
+      return result;
+    } catch {
+      try { await reader.cancel(); } catch {}
+      return null;
+    } finally {
+      try { reader.releaseLock(); } catch {}
+    }
+  }
+
+  async function decompressBytes(input, format) {
+    if (typeof DecompressionStream === "undefined") return null;
+
+    try {
+      const stream = new Blob([input]).stream().pipeThrough(
+        new DecompressionStream(format)
+      );
+
+      return await readStreamLimited(stream, MAX_TEXT_BYTES);
+    } catch {
+      return null;
+    }
+  }
+
+  function hasForbiddenControls(value) {
+    return /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(value);
+  }
+
+  function decodeText(bytes, preferredCharset = "") {
+    if (!bytes || !bytes.length) return null;
+
+    try {
+      let decoded = null;
+
+      // UTF-8 BOM
+      if (
+        bytes.length >= 3 &&
+        bytes[0] === 0xef &&
+        bytes[1] === 0xbb &&
+        bytes[2] === 0xbf
+      ) {
+        decoded = new TextDecoder("utf-8").decode(bytes.subarray(3));
+        return hasForbiddenControls(decoded) ? null : decoded;
+      }
+
+      // UTF-16 LE BOM
+      if (
+        bytes.length >= 2 &&
+        bytes[0] === 0xff &&
+        bytes[1] === 0xfe
+      ) {
+        decoded = new TextDecoder("utf-16le").decode(bytes.subarray(2));
+        return hasForbiddenControls(decoded) ? null : decoded;
+      }
+
+      // UTF-16 BE BOM
+      if (
+        bytes.length >= 2 &&
+        bytes[0] === 0xfe &&
+        bytes[1] === 0xff
+      ) {
+        decoded = new TextDecoder("utf-16be").decode(bytes.subarray(2));
+        return hasForbiddenControls(decoded) ? null : decoded;
+      }
+
+      // BOM bulunmayan metinlerde NUL baytlarını reddet.
+      if (bytes.subarray(0, Math.min(bytes.length, 4096)).includes(0)) {
+        return null;
+      }
+
+      if (preferredCharset) {
+        try {
+          decoded = new TextDecoder(preferredCharset).decode(bytes);
+          if (decoded && !hasForbiddenControls(decoded)) return decoded;
+        } catch {}
+      }
+
+      try {
+        decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        if (decoded && !hasForbiddenControls(decoded)) return decoded;
+      } catch {}
+
+      // UTF-8 olmayan yaygın altyazılar için yedek kodlamalar.
+      for (const charset of [
+        "windows-1254",
+        "windows-1252",
+        "iso-8859-9"
+      ]) {
+        try {
+          decoded = new TextDecoder(charset).decode(bytes);
+          if (decoded && !hasForbiddenControls(decoded)) return decoded;
+        } catch {}
+      }
+
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  try {
+    // HTTP yanıtını belleğe sınırsız yükleme.
+    let bytes;
+
+    if (response.body) {
+      bytes = await readStreamLimited(
+        response.body,
+        MAX_ARCHIVE_BYTES
+      );
+    } else {
+      // Body bulunmayan yanıtı sınırsız belleğe alma.
+      return null;
+    }
+
+    if (!bytes || !bytes.length) return null;
+
+    const contentType = response.headers?.get("content-type") || "";
+    const charsetMatch = contentType.match(
+      /charset\s*=\s*["']?([^;"'\s]+)/i
+    );
+    const preferredCharset = charsetMatch?.[1] || "";
+
+    // GZIP
+    if (
+      bytes.length >= 2 &&
+      bytes[0] === 0x1f &&
+      bytes[1] === 0x8b
+    ) {
+      const decompressed = await decompressBytes(bytes, "gzip");
+      if (!decompressed) return null;
+      return decodeText(decompressed, preferredCharset);
+    }
+
+    // ZIP / ZIP64
+    if (
+      bytes.length >= 4 &&
+      bytes[0] === 0x50 &&
+      bytes[1] === 0x4b &&
+      [0x03, 0x05, 0x07].includes(bytes[2])
+    ) {
+      const view = new DataView(
+        bytes.buffer,
+        bytes.byteOffset,
+        bytes.byteLength
+      );
+
+      const decoder = new TextDecoder();
+
+      const readU64 = (offset) => {
+        if (offset < 0 || offset + 8 > bytes.length) return null;
+
+        const value = view.getBigUint64(offset, true);
+
+        if (value > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+        return Number(value);
+      };
+
+      // ZIP64 alanı, kendi tanımlı sınırının dışından veri okuyamaz.
+      const readZip64U64 = (offset, fieldEnd) => {
+        if (offset < 0 || offset + 8 > fieldEnd) return null;
+        return readU64(offset);
+      };
+
+      // ZIP girdisinin açılmış içeriği için CRC32 doğrulaması.
+      const crc32Table = new Uint32Array(256);
+
+      for (let n = 0; n < 256; n++) {
+        let value = n;
+
+        for (let bit = 0; bit < 8; bit++) {
+          value = (value & 1)
+            ? (0xedb88320 ^ (value >>> 1))
+            : (value >>> 1);
+        }
+
+        crc32Table[n] = value >>> 0;
+      }
+
+      const crc32 = (data) => {
+        let crc = 0xffffffff;
+
+        for (let i = 0; i < data.length; i++) {
+          crc = crc32Table[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
+        }
+
+        return (crc ^ 0xffffffff) >>> 0;
+      };
+
+      // End of Central Directory
+      let eocd = -1;
+      const searchStart = Math.max(0, bytes.length - 65557);
+
+      for (let i = bytes.length - 22; i >= searchStart; i--) {
+        if (
+          i + 4 <= bytes.length &&
+          view.getUint32(i, true) === 0x06054b50
+        ) {
+          eocd = i;
+          break;
+        }
+      }
+
+      if (eocd < 0 || eocd + 22 > bytes.length) return null;
+
+      const commentLength = view.getUint16(eocd + 20, true);
+
+      if (eocd + 22 + commentLength !== bytes.length) return null;
+
+      // Çok diskli ZIP desteklenmiyor.
+      if (
+        view.getUint16(eocd + 4, true) !== 0 ||
+        view.getUint16(eocd + 6, true) !== 0
+      ) return null;
+
+      const diskEntries = view.getUint16(eocd + 8, true);
+      let entryCount = view.getUint16(eocd + 10, true);
+      let centralSize = view.getUint32(eocd + 12, true);
+      let centralOffset = view.getUint32(eocd + 16, true);
+
+      if (
+        diskEntries !== entryCount &&
+        entryCount !== 0xffff
+      ) return null;
+
+      const needsZip64 =
+        entryCount === 0xffff ||
+        centralSize === 0xffffffff ||
+        centralOffset === 0xffffffff;
+
+      let zip64RecordOffset = null;
+
+      if (needsZip64) {
+        const locator = eocd - 20;
+
+        if (
+          locator < 0 ||
+          view.getUint32(locator, true) !== 0x07064b50
+        ) return null;
+
+        if (
+          view.getUint32(locator + 4, true) !== 0 ||
+          view.getUint32(locator + 16, true) !== 1
+        ) return null;
+
+        const zip64Offset = readU64(locator + 8);
+        zip64RecordOffset = zip64Offset;
+
+        if (
+          zip64Offset === null ||
+          zip64Offset + 56 > locator ||
+          view.getUint32(zip64Offset, true) !== 0x06064b50
+        ) return null;
+
+        const zip64RecordSize = readU64(zip64Offset + 4);
+
+        // ZIP64 sabit kayıt bölümü en az 44 bayt olmalı.
+        // Kayıt, locator alanının üzerine taşmamalı.
+        if (
+          zip64RecordSize === null ||
+          zip64RecordSize < 44 ||
+          zip64Offset + 12 + zip64RecordSize > locator
+        ) return null;
+
+        if (
+          view.getUint32(zip64Offset + 16, true) !== 0 ||
+          view.getUint32(zip64Offset + 20, true) !== 0
+        ) return null;
+
+        const zip64DiskEntries = readU64(zip64Offset + 24);
+        const zip64TotalEntries = readU64(zip64Offset + 32);
+        const zip64CentralSize = readU64(zip64Offset + 40);
+        const zip64CentralOffset = readU64(zip64Offset + 48);
+
+        if (
+          zip64DiskEntries === null ||
+          zip64TotalEntries === null ||
+          zip64CentralSize === null ||
+          zip64CentralOffset === null ||
+          zip64DiskEntries !== zip64TotalEntries
+        ) return null;
+
+        entryCount = zip64TotalEntries;
+        centralSize = zip64CentralSize;
+        centralOffset = zip64CentralOffset;
+      }
+
+      if (
+        !Number.isSafeInteger(entryCount) ||
+        entryCount > 1000 ||
+        !Number.isSafeInteger(centralSize) ||
+        !Number.isSafeInteger(centralOffset) ||
+        centralOffset < 0 ||
+        centralSize < 0 ||
+        centralOffset + centralSize > bytes.length
+      ) return null;
+
+      const centralEnd = centralOffset + centralSize;
+      const centralLimit = zip64RecordOffset !== null
+        ? zip64RecordOffset
+        : eocd;
+
+      if (
+        !Number.isSafeInteger(centralEnd) ||
+        centralEnd > centralLimit
+      ) return null;
+
+      const extracted = [];
+      let offset = centralOffset;
+      let totalExtracted = 0;
+
+      for (let i = 0; i < entryCount; i++) {
+        // Bozuk merkez dizininde kısmi sonuç döndürme.
+        if (
+          offset + 46 > centralEnd ||
+          view.getUint32(offset, true) !== 0x02014b50
+        ) return null;
+
+        const flags = view.getUint16(offset + 8, true);
+        const method = view.getUint16(offset + 10, true);
+        const expectedCrc32 = view.getUint32(offset + 16, true);
+
+        let compressedSize = view.getUint32(offset + 20, true);
+        let uncompressedSize = view.getUint32(offset + 24, true);
+
+        const nameLength = view.getUint16(offset + 28, true);
+        const extraLength = view.getUint16(offset + 30, true);
+        const commentLength = view.getUint16(offset + 32, true);
+
+        let localOffset = view.getUint32(offset + 42, true);
+
+        const nextOffset =
+          offset + 46 + nameLength + extraLength + commentLength;
+
+        if (nextOffset > centralEnd) return null;
+
+        const nameStart = offset + 46;
+        const name = decoder.decode(
+          bytes.slice(nameStart, nameStart + nameLength)
+        );
+
+        // ZIP64 ek alanları
+        if (
+          compressedSize === 0xffffffff ||
+          uncompressedSize === 0xffffffff ||
+          localOffset === 0xffffffff
+        ) {
+          let extraPos = nameStart + nameLength;
+          const extraEnd = extraPos + extraLength;
+          let zip64Found = false;
+
+          while (extraPos < extraEnd) {
+            if (extraPos + 4 > extraEnd) return null;
+
+            const fieldId = view.getUint16(extraPos, true);
+            const fieldLength = view.getUint16(extraPos + 2, true);
+            const fieldStart = extraPos + 4;
+            const fieldEnd = fieldStart + fieldLength;
+
+            if (fieldEnd > extraEnd) return null;
+
+            if (fieldId === 0x0001) {
+              if (zip64Found) return null;
+
+              let p = fieldStart;
+
+              if (uncompressedSize === 0xffffffff) {
+                uncompressedSize = readZip64U64(p, fieldEnd);
+                if (uncompressedSize === null) return null;
+                p += 8;
+              }
+
+              if (compressedSize === 0xffffffff) {
+                compressedSize = readZip64U64(p, fieldEnd);
+                if (compressedSize === null) return null;
+                p += 8;
+              }
+
+              if (localOffset === 0xffffffff) {
+                localOffset = readZip64U64(p, fieldEnd);
+                if (localOffset === null) return null;
+              }
+
+              zip64Found = true;
+            }
+
+            // ZIP64 sonrasında gelen diğer ek alanları da denetle.
+            extraPos = fieldEnd;
+          }
+
+          if (extraPos !== extraEnd) return null;
+          if (!zip64Found) return null;
+        }
+
+        offset = nextOffset;
+
+        if (!SUPPORTED.test(name) || name.endsWith("/")) continue;
+
+        // Geleneksel, güçlü veya merkezi dizin şifrelemesi olan
+        // girdileri açmaya çalışma.
+        if ((flags & (0x0001 | 0x0040 | 0x2000)) !== 0) continue;
+
+        if (
+          ![0, 8].includes(method) ||
+          !Number.isSafeInteger(compressedSize) ||
+          !Number.isSafeInteger(uncompressedSize) ||
+          !Number.isSafeInteger(localOffset) ||
+          compressedSize < 0 ||
+          uncompressedSize < 0 ||
+          uncompressedSize > MAX_TEXT_BYTES ||
+          localOffset < 0 ||
+          localOffset + 30 > centralOffset
+        ) return null;
+
+        if (view.getUint32(localOffset, true) !== 0x04034b50) {
+          return null;
+        }
+
+        const localFlags = view.getUint16(localOffset + 6, true);
+        const localMethod = view.getUint16(localOffset + 8, true);
+
+        if (
+          (localFlags & 0x0001) !== 0 ||
+          localMethod !== method ||
+          localFlags !== flags
+        ) return null;
+
+        const localNameLength = view.getUint16(localOffset + 26, true);
+        const localExtraLength = view.getUint16(localOffset + 28, true);
+
+        const localNameStart = localOffset + 30;
+        const localNameEnd = localNameStart + localNameLength;
+        const localHeaderEnd = localNameEnd + localExtraLength;
+
+        if (
+          localHeaderEnd > centralOffset ||
+          localNameLength !== nameLength
+        ) return null;
+
+        const localNameBytes = bytes.slice(
+          localNameStart,
+          localNameEnd
+        );
+
+        const centralNameBytes = bytes.slice(
+          nameStart,
+          nameStart + nameLength
+        );
+
+        if (
+          localNameBytes.length !== centralNameBytes.length ||
+          localNameBytes.some((value, index) =>
+            value !== centralNameBytes[index]
+          )
+        ) return null;
+
+        const dataStart = localHeaderEnd;
+        const dataEnd = dataStart + compressedSize;
+
+        if (
+          dataStart < localOffset + 30 ||
+          dataEnd < dataStart ||
+          dataEnd > centralOffset
+        ) return null;
+
+        const compressed = bytes.slice(dataStart, dataEnd);
+        let content = null;
+
+        if (method === 0) {
+          content = compressed;
+        } else {
+          content = await decompressBytes(compressed, "deflate-raw");
+        }
+
+        if (!content || content.length > MAX_TEXT_BYTES) return null;
+
+        // Sıfır dahil her beyan edilen boyutu doğrula.
+        if (content.length !== uncompressedSize) return null;
+
+        // ZIP merkez dizinindeki CRC32 ile açılmış veriyi karşılaştır.
+        if (crc32(content) !== expectedCrc32) return null;
+
+        totalExtracted += content.length;
+
+        if (totalExtracted > MAX_TEXT_BYTES) return null;
+
+        const decoded = decodeText(content, preferredCharset);
+
+        if (decoded && decoded.trim()) {
+          extracted.push(decoded);
+        }
+      }
+
+      // Merkez dizininin tam olarak tüketilmesini zorunlu tut.
+      if (offset !== centralEnd) return null;
+
+      return extracted.length ? extracted.join("\n") : null;
+    }
+
+    // Normal metin dosyası
+    if (
+      bytes.subarray(0, Math.min(bytes.length, 4096)).includes(0)
+    ) return null;
+
+    return decodeText(bytes, preferredCharset);
+  } catch (error) {
+    console.warn("Altyazı metni okunamadı:", error.message);
+    return null;
+  }
+}
+async function opensubtitlesDensity(env, movie, outerSignal) { if (!env.OPENSUBTITLES_API_KEY) return null; const imdbId = String(movie.imdbID || movie.imdb_id || "").replace(/^tt/, ""); const runtime = getRuntimeMinutes(movie); if (!imdbId || !runtime) return null; try { const base = "https://api.opensubtitles.com/api/v1"; const headers = { "Api-Key": env.OPENSUBTITLES_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`${base}/subtitles?imdb_id=${encodeURIComponent(imdbId)}&languages=en`, { headers }, "OpenSubtitles search", 15000, outerSignal); const items = Array.isArray(search?.data) ? search.data : []; if (!items.length) return null; items.sort((a, b) => Number((b.attributes?.download_count) || 0) - Number((a.attributes?.download_count) || 0)); const fileId = items[0]?.attributes?.files?.[0]?.file_id; if (!fileId) return null; if (!env.OPENSUBTITLES_USERNAME || !env.OPENSUBTITLES_PASSWORD) return null; const login = await fetchJSON(`${base}/login`, { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ username: env.OPENSUBTITLES_USERNAME, password: env.OPENSUBTITLES_PASSWORD }) }, "OpenSubtitles login", 10000, outerSignal); const token = login?.token; if (!token) return null; const dl = await fetchJSON(`${base}/download`, { method: "POST", headers: { ...headers, "Content-Type": "application/json", "Authorization": `Bearer ${token}` }, body: JSON.stringify({ file_id: fileId }) }, "OpenSubtitles download", 15000, outerSignal); const link = dl?.link; if (!link) return null; const subRes = await fetch(link, { signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const plain = await readSubtitlePlainText(subRes); if (!plain) return null; const chars = plain.length; if (chars < 100) return null; const density = Math.max(0, Math.min(100, (chars / runtime) / 10)); return { density, chars, runtime, source: "opensubtitles" }; } catch (e) { console.warn("opensubtitles:", e.message); return null; } }
+async function subsourceDensity(env, movie, outerSignal) { if (!env.SUBSOURCE_API_KEY) return null; const imdbId = String(movie.imdbID || movie.imdb_id || "").replace(/^tt/, ""); const runtime = getRuntimeMinutes(movie); if (!imdbId || !runtime) return null; try { const headers = { "X-API-Key": env.SUBSOURCE_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`https://api.subsource.net/api/v1/search?imdb=${encodeURIComponent(imdbId)}&language=en`, { headers }, "SubSource search", 15000, outerSignal); const items = Array.isArray(search?.subtitles) ? search.subtitles : (Array.isArray(search?.data) ? search.data : []); if (!items.length) return null; const best = items[0]; const downloadUrl = best?.download_url || best?.url; if (!downloadUrl) return null; const subRes = await fetch(downloadUrl, { headers, signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const plain = await readSubtitlePlainText(subRes); if (!plain) return null; const chars = plain.length; if (chars < 100) return null; const density = Math.max(0, Math.min(100, (chars / runtime) / 10)); return { density, chars, runtime, source: "subsource" }; } catch (e) { console.warn("subsource:", e.message); return null; } }
+async function subdlDensity(env, movie, outerSignal) { if (!env.SUBDL_API_KEY) return null; const imdbId = String(movie.imdbID || movie.imdb_id || "").replace(/^tt/, ""); const runtime = getRuntimeMinutes(movie); if (!imdbId || !runtime) return null; try { const headers = { "api_key": env.SUBDL_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`https://api.subdl.com/api/v1/subtitles?api_key=${encodeURIComponent(env.SUBDL_API_KEY)}&imdb_id=${encodeURIComponent(imdbId)}&languages=EN`, { headers }, "SubDL search", 15000, outerSignal); const items = Array.isArray(search?.subtitles) ? search.subtitles : (Array.isArray(search?.data) ? search.data : []); if (!items.length) return null; const best = items[0]; const link = best?.url || best?.download_url; if (!link) return null; const fullUrl = link.startsWith("http") ? link : `https://dl.subdl.com${link}`; const subRes = await fetch(fullUrl, { signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const plain = await readSubtitlePlainText(subRes); if (!plain) return null; const chars = plain.length; if (chars < 100) return null; const density = Math.max(0, Math.min(100, (chars / runtime) / 10)); return { density, chars, runtime, source: "subdl" }; } catch (e) { console.warn("subdl:", e.message); return null; } }
+export async function fetchSubtitleDensity(env, movie, outerSignal) {
+  const sources = [
+    ["subsource", subsourceDensity],
+    ["subdl", subdlDensity],
+    ["opensubtitles", opensubtitlesDensity]
+  ];
+
+  const results = await Promise.all(
+    sources.map(async ([name, fn]) => {
+      try {
+        const result = await fn(env, movie, outerSignal);
+        if (!result || !Number.isFinite(Number(result.density))) return null;
+
+        return {
+          source: name,
+          density: Math.max(0, Math.min(100, Number(result.density))),
+          chars: Number(result.chars) || 0,
+          runtime: Number(result.runtime) || 0
+        };
+      } catch (error) {
+        return null;
+      }
+    })
+  );
+
+  const valid = results.filter(Boolean);
+  if (!valid.length) return null;
+
+  const average = valid.reduce((sum, item) => sum + item.density, 0) / valid.length;
+
+  return {
+    density: Math.round(average),
+    source: valid.map(item => item.source).join("+"),
+    sources: valid.map(item => item.source),
+    perSource: valid,
+    sourceCount: valid.length,
+    chars: valid.reduce((sum, item) => sum + item.chars, 0),
+    runtime: valid[0].runtime
+  };
 }
 function stripCommonsMarkup(value = "") {
   return String(value || "")
@@ -306,6 +929,89 @@ function isLikelySceneImage(img, movieTitle = "") {
   const categoryMatched = tokens.filter(token => categories.includes(token)).length;
   return fileHasFullTitle || fileMatched === tokens.length || categoryMatched === tokens.length;
 }
+
+async function commonsScenes(env, movie, outerSignal) {
+  const title = String(movie?.original_title || movie?.title || "").trim();
+  if (!title) return [];
+
+  try {
+    const params = new URLSearchParams({
+      action: "query",
+      format: "json",
+      formatversion: "2",
+      generator: "search",
+      gsrsearch: `filetype:bitmap "${title}" (film still OR scene OR frame)`,
+      gsrnamespace: "6",
+      gsrlimit: "20",
+      prop: "imageinfo|categories",
+      iiprop: "url|extmetadata",
+      iiurlwidth: "640",
+      cllimit: "max"
+    });
+
+    const data = await fetchJSON(
+      `https://commons.wikimedia.org/w/api.php?${params.toString()}`,
+      {
+        headers: {
+          "Accept": "application/json",
+          "User-Agent": USER_AGENT
+        }
+      },
+      "Wikimedia Commons",
+      18000,
+      outerSignal
+    );
+
+    const pages = Array.isArray(data?.query?.pages) ? data.query.pages : [];
+    return pages.map((page) => {
+      const info = page?.imageinfo?.[0];
+      if (!info) return null;
+
+      const meta = info.extmetadata || {};
+      const categories = (page.categories || [])
+        .map((item) => String(item.title || "").replace(/^Category:/i, ""))
+        .join(" ");
+
+      const description = String(
+        meta.ImageDescription?.value ||
+        meta.ObjectName?.value ||
+        ""
+      ).replace(/<[^>]*>/g, " ").trim();
+
+      const license = String(
+        meta.LicenseShortName?.value ||
+        meta.UsageTerms?.value ||
+        "Commons lisans bilgisi"
+      ).replace(/<[^>]*>/g, " ").trim();
+
+      return {
+        source: "commons",
+        source_id: `commons:${page.pageid || page.title}`,
+        title: String(page.title || ""),
+        url: info.thumburl || info.url || "",
+        pageUrl: info.descriptionurl || "",
+        description,
+        categories,
+        license,
+        attribution: String(meta.Artist?.value || "").replace(/<[^>]*>/g, " ").trim(),
+        width: Number(info.thumbwidth || info.width || 0),
+        height: Number(info.thumbheight || info.height || 0),
+        vote_average: 0
+      };
+    }).filter((image) =>
+      image &&
+      /^https:\/\//i.test(image.url) &&
+      isLikelySceneImage(
+        { title: image.title, categories: image.categories },
+        title
+      )
+    );
+  } catch (error) {
+    console.warn("commons scenes:", error.message);
+    throw error;
+  }
+}
+
 async function tmdbBackdrops(env, movie, outerSignal) {
   if (!movie.id) return [];
   const data = await tmdb(env, `/movie/${movie.id}/images`, { include_image_language: "en,tr,null" }, outerSignal);
