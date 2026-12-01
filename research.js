@@ -1,7 +1,7 @@
 // research.js — Faz D fix: afterLocal skipTaxonomy + zengin AI payload
-import { FIELD_DEFS, FIELD_RULES, SEMANTIC_FIELDS, LLM_FIELDS, CHARACTER_TRAITS_LIST, STORY_DIMENSIONS_LIST, TAXONOMY_LLM_FIELDS } from "./fields.config.js";
+import { FIELD_DEFS, FIELD_RULES, SEMANTIC_FIELDS, LLM_FIELDS, CHARACTER_TRAITS_LIST, STORY_DIMENSIONS_LIST, TAXONOMY_LLM_FIELDS, SCHEMA_VERSION, TAXONOMY_VERSION } from "./fields.config.js";
 import { isValidSlugForCategory } from "./taxonomy.config.js";
-import { getProfileRowsBatch, getFieldRowsBatch, getFieldRows, putFieldRowsBatch, putProfileRowsBatch, putFieldRows, putProfileRow, getProfileRow, findStaleFields, movieKey, yearOf, getVerdictsBatch, putVerdictsBatch, getFilmmapCache, getMetatakeExtendedCache, getSiteRatingForMovie, getSiteRatingsBatch, getVisualProfilesBatch } from "./db.js";
+import { getProfileRowsBatch, getFieldRowsBatch, getFieldRows, putFieldRowsBatch, putProfileRowsBatch, putFieldRows, putProfileRow, getProfileRow, findStaleFields, movieKey, yearOf, getVerdictsBatch, putVerdictsBatch, putFilterCacheStat, getFilmmapCache, getMetatakeExtendedCache, getSiteRatingForMovie, getSiteRatingsBatch, getVisualProfilesBatch } from "./db.js";
 import { callLLMWithFallback, getPromptTemplate } from "./llm.js";
 import { enrichClassic, enrichCustomStreaming, sanitizePeopleField } from "./enrich.js";
 import { filmmapLocations, metatakeExtended, wikidataBatch, fetchSubtitleDensity } from "./sources.js";
@@ -1275,12 +1275,11 @@ export async function handleResearchStream(env, body, controller, signal) {
         fields: []
       });
 
-      const baseSignature = semanticSignature(filters);
-      // Özel talimat değiştiğinde önceki semantik karar önbelleği kullanılmamalı.
+      // Şema + taksonomi + aktif filtreler + özel talimat tek imzada tutulur.
       const instructionHash = aiInstruction
         ? aiInstruction.split("").reduce((hash, char) => Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0, 2166136261).toString(36)
         : "default";
-      const signature = `${baseSignature}:ai-${instructionHash}`;
+      const signature = semanticSignature(filters, { instructionHash });
 
       const cachedVerdicts = await getVerdictsBatch(
         env,
@@ -1289,16 +1288,30 @@ export async function handleResearchStream(env, body, controller, signal) {
       );
 
       const cacheMisses = [];
+      let cacheHits = 0;
+      let expiredOrUnknown = 0;
 
       for (const p of afterLocal) {
         const cached = cachedVerdicts.get(p.movieId);
 
         if (cached && cached.verdict !== "unknown" && !forceRefresh) {
           semanticVerdicts.set(p.movieId, cached);
+          cacheHits++;
         } else {
+          if (cached) expiredOrUnknown++;
           cacheMisses.push(p);
         }
       }
+
+      const cacheStat = {
+        inputMovies: afterLocal.length, cacheHits, cacheMisses: cacheMisses.length,
+        expiredOrUnknown, forceRefresh: !!forceRefresh
+      };
+      console.info("[filter-cache]", JSON.stringify({
+        schemaVersion: SCHEMA_VERSION, taxonomyVersion: TAXONOMY_VERSION,
+        signatureVersioned: true, ...cacheStat, instructionHash
+      }));
+      await putFilterCacheStat(env, cacheStat);
 
       if (cacheMisses.length) {
         const newVerdicts = [];

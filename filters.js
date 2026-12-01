@@ -1,6 +1,6 @@
 // filters.js — Faz D fix: evaluateFilters skipTaxonomy
 // ✅ FAZ H: TRAIT_TR.propaganda + buildFilterSentence'da propaganda detayları + serbest keyword'ler.
-import { SEMANTIC_FIELDS, FIELD_DEFS, LLM_FIELDS, SCHEMA_VERSION } from "./fields.config.js";
+import { SEMANTIC_FIELDS, FIELD_DEFS, LLM_FIELDS, SCHEMA_VERSION, TAXONOMY_VERSION } from "./fields.config.js";
 import { norm, yearOf, safeJSON } from "./db.js";
 
 const DEFAULT_MIN_IMDB_VOTES = 100;
@@ -104,7 +104,7 @@ export function buildFilterContext(filters, configAll) {
   }
   return lines.join("\n\n");
 }
-export function semanticSignature(filters) {
+export function semanticSignature(filters, options = {}) {
   const f = filters || {}; const active = {};
   for (const field of SEMANTIC_FIELDS) if (f[field] && (f[field].include?.length || f[field].exclude?.length)) active[field] = f[field];
   if (f.filming_locations && (f.filming_locations.include?.length || f.filming_locations.exclude?.length)) active.filming_locations = f.filming_locations;
@@ -118,9 +118,9 @@ export function semanticSignature(filters) {
   if (f.locationMin != null) active.locationMin = f.locationMin;
   if (f.locationMax != null) active.locationMax = f.locationMax;
   const sorted = Object.keys(active).sort().reduce((o, k) => { o[k] = active[k]; return o; }, {});
-  return JSON.stringify({ v: SCHEMA_VERSION, f: sorted });
+  return JSON.stringify({ v: SCHEMA_VERSION, taxonomy: TAXONOMY_VERSION, instruction: options.instructionHash || "default", f: sorted });
 }
-export function hasSemanticFilters(filters) { return semanticSignature(filters) !== JSON.stringify({ v: SCHEMA_VERSION, f: {} }); }
+export function hasSemanticFilters(filters) { return semanticSignature(filters) !== JSON.stringify({ v: SCHEMA_VERSION, taxonomy: TAXONOMY_VERSION, instruction: "default", f: {} }); }
 export function hasFamilyFilters(filters) { const f = filters || {}; return !!(f.family_content && Object.keys(f.family_content).length); }
 export function ratioFieldsNeeded(filters) { const f = filters || {}; const fields = []; if (f.dayRatioMin != null) fields.push("day_ratio"); if (f.outdoorRatioMin != null) fields.push("indoor_ratio"); if (f.dialogueDensityMin != null) fields.push("dialogue_density"); return fields; }
 export function locationFieldsNeeded(filters) { const f = filters || {}; return (f.locationMin != null || f.locationMax != null) ? ["location_count"] : []; }

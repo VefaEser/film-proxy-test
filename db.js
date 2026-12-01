@@ -1,6 +1,6 @@
 // db.js — Faz B: taxonomy alanları arrayFields'a eklendi
-// SCHEMA_VERSION 12 → DEĞİŞMEDİ (ek rapor kararı).
-import { FIELD_DEFS } from "./fields.config.js";
+// Filtre kararları aktif şema ve taksonomi sürümleriyle etiketlenir.
+import { FIELD_DEFS, SCHEMA_VERSION, TAXONOMY_VERSION } from "./fields.config.js";
 
 export const VERDICT_TTL = 86400;
 export const deadKeysCache = { ts: 0, gemini: new Map(), groq: new Set() };
@@ -504,7 +504,7 @@ export async function getVerdictsBatch(env, movieIds, signature) {
   try {
     const placeholders = movieIds.map(() => "?").join(",");
     const { results } = await env.DB.prepare(
-      `SELECT movie_id, verdict, reason, created_at
+      `SELECT movie_id, verdict, reason, created_at, schema_version, taxonomy_version
        FROM filter_verdicts
        WHERE movie_id IN (${placeholders}) AND filter_signature = ?`
     )
@@ -519,7 +519,10 @@ export async function getVerdictsBatch(env, movieIds, signature) {
 
       byId.set(row.movie_id, {
         verdict: row.verdict,
-        reason: row.reason || ""
+        reason: row.reason || "",
+        schemaVersion: row.schema_version ?? null,
+        taxonomyVersion: row.taxonomy_version ?? null,
+        createdAt: row.created_at
       });
     }
 
@@ -542,19 +545,71 @@ export async function putVerdictsBatch(env, entries, signature) {
       }
 
       return env.DB.prepare(`INSERT INTO filter_verdicts
-        (movie_id, filter_signature, verdict, reason, created_at)
-        VALUES (?, ?, ?, ?, ?)
+        (movie_id, filter_signature, verdict, reason, created_at, schema_version, taxonomy_version)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(movie_id, filter_signature) DO UPDATE SET
           verdict = excluded.verdict,
           reason = excluded.reason,
-          created_at = excluded.created_at`)
-        .bind(entry.movieId, signature, entry.verdict, entry.reason || "", now);
+          created_at = excluded.created_at,
+          schema_version = excluded.schema_version,
+          taxonomy_version = excluded.taxonomy_version`)
+        .bind(entry.movieId, signature, entry.verdict, entry.reason || "", now, SCHEMA_VERSION, TAXONOMY_VERSION);
     });
 
     await env.DB.batch(statements);
   } catch (error) {
     warnBestEffort("verdict batch", error);
   }
+}
+
+export async function putFilterCacheStat(env, stat) {
+  if (!env?.DB || !stat) return;
+  const now = Math.floor(Date.now() / 1000);
+  const id = `${now}-${Math.random().toString(36).slice(2, 10)}`;
+  try {
+    await env.DB.prepare(`INSERT INTO filter_cache_stats
+      (id, created_at, schema_version, taxonomy_version, input_movies, cache_hits, cache_misses, expired_or_unknown, force_refresh)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(id, now, SCHEMA_VERSION, TAXONOMY_VERSION,
+        Number(stat.inputMovies || 0), Number(stat.cacheHits || 0), Number(stat.cacheMisses || 0),
+        Number(stat.expiredOrUnknown || 0), stat.forceRefresh ? 1 : 0)
+      .run();
+    await env.DB.prepare("DELETE FROM filter_cache_stats WHERE created_at < ?")
+      .bind(now - 30 * 86400).run();
+  } catch (error) {
+    warnBestEffort("filter cache telemetry", error);
+  }
+}
+
+export async function getFilterVerdictDiagnostics(env) {
+  if (!env?.DB) throw new Error("Veritabanı bağlantısı yok.");
+  const now = Math.floor(Date.now() / 1000);
+  const [total, fresh, expired, unknown, grouped, latest, activity] = await Promise.all([
+    env.DB.prepare("SELECT COUNT(*) AS count FROM filter_verdicts").first(),
+    env.DB.prepare("SELECT COUNT(*) AS count FROM filter_verdicts WHERE created_at >= ?").bind(now - VERDICT_TTL).first(),
+    env.DB.prepare("SELECT COUNT(*) AS count FROM filter_verdicts WHERE created_at < ?").bind(now - VERDICT_TTL).first(),
+    env.DB.prepare("SELECT COUNT(*) AS count FROM filter_verdicts WHERE schema_version IS NULL OR taxonomy_version IS NULL").first(),
+    env.DB.prepare("SELECT schema_version, taxonomy_version, COUNT(*) AS count, MAX(created_at) AS latest_at FROM filter_verdicts GROUP BY schema_version, taxonomy_version ORDER BY count DESC LIMIT 20").all(),
+    env.DB.prepare("SELECT MAX(created_at) AS latest_at FROM filter_verdicts").first(),
+    env.DB.prepare(`SELECT COUNT(*) AS requests, COALESCE(SUM(input_movies),0) AS input_movies,
+      COALESCE(SUM(cache_hits),0) AS cache_hits, COALESCE(SUM(cache_misses),0) AS cache_misses,
+      COALESCE(SUM(expired_or_unknown),0) AS expired_or_unknown,
+      COALESCE(SUM(force_refresh),0) AS force_refresh_requests
+      FROM filter_cache_stats WHERE created_at >= ?`).bind(now - 86400).first()
+  ]);
+  return {
+    active: { schemaVersion: SCHEMA_VERSION, taxonomyVersion: TAXONOMY_VERSION },
+    counts: { total: Number(total?.count || 0), fresh: Number(fresh?.count || 0), expired: Number(expired?.count || 0), unknownVersion: Number(unknown?.count || 0) },
+    versions: grouped?.results || [],
+    activity24h: {
+      requests: Number(activity?.requests || 0), inputMovies: Number(activity?.input_movies || 0),
+      cacheHits: Number(activity?.cache_hits || 0), cacheMisses: Number(activity?.cache_misses || 0),
+      expiredOrUnknown: Number(activity?.expired_or_unknown || 0), forceRefreshRequests: Number(activity?.force_refresh_requests || 0)
+    },
+    latestAt: latest?.latest_at || null,
+    ttlSeconds: VERDICT_TTL,
+    generatedAt: now
+  };
 }
 
 export async function getMetatakeExtendedCache(env, movieId) {

@@ -2,12 +2,13 @@
 // fields.config.js — Faz A: taxonomy alanları eklendi
 // ✅ FAZ H: FAMILY_TRAITS + PROPAGANDA_TYPES_LIST sabitleri; FIELD_RULES.family_content
 //           (propaganda ayrım notuyla).
-// SCHEMA_VERSION 12 → DEĞİŞMEDİ (ek rapor kararı).
+// SCHEMA_VERSION, semantik karar önbelleği imzasının sürümüdür; tablo şema sürümü değildir.
 // TAXONOMY_VERSION ayrı yönetilir (taxonomy.config.js).
 import { TAXONOMY_VERSION, SUBGENRES, TROPES, THEMES } from "./taxonomy.config.js";
 
 const days = (n) => n * 86400;
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
+export const FILTER_CACHE_VERSION = Object.freeze({ schema: SCHEMA_VERSION, taxonomy: TAXONOMY_VERSION });
 
 export const CHARACTER_TRAITS_LIST = [
   "male_main", "female_main", "child_main", "lgbt_main",

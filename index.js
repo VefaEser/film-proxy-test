@@ -4,6 +4,8 @@
 // Faz 6: /admin/config GET → auth varsa tüm config, yoksa sadece filter_info.*
 
 import { corsHeaders } from "./cors.js";
+import { getFilterVerdictDiagnostics } from "./db.js";
+import { SCHEMA_VERSION, TAXONOMY_VERSION } from "./fields.config.js";
 import { testGeminiApiKey, testGroqApiKey } from "./llm.js";
 import { handleAuth, getCurrentUserWithAdminBridge } from "./auth.js";
 import { handleUser } from "./users.js";
@@ -519,6 +521,20 @@ async function handleRequest(request, env, ctx) {
       const auth = await requireAdminEither(env, request);
       if (!auth) return jsonError("Yetkisiz.", 401);
       return response({ ok: true, via: auth.via });
+    }
+
+    if (url.pathname === "/admin/filter-cache-diag" && request.method === "GET") {
+      const auth = await requireAdminEither(env, request);
+      if (!auth) return jsonError("Yetkisiz.", 401);
+      try {
+        const diagnostics = await getFilterVerdictDiagnostics(env);
+        return response({ ok: true, ...diagnostics });
+      } catch (error) {
+        console.warn("[filter-cache-diag]", error?.message || error);
+        return jsonError("Filtre önbelleği teşhisi alınamadı. Migration 0051 uygulanmış mı kontrol edin.", 503, {
+          active: { schemaVersion: SCHEMA_VERSION, taxonomyVersion: TAXONOMY_VERSION }
+        });
+      }
     }
 
     if (url.pathname === "/admin/taxonomy/validate" && request.method === "GET") {

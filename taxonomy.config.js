@@ -11,6 +11,8 @@ import { TROPES, TROPE_SUBTYPES } from "./taxonomy.tropes.js";
 import { THEMES } from "./taxonomy.themes.js";
 import { TMDB_KEYWORD_MAP, TMDB_KEYWORD_CANDIDATES, getKeywordIdsForSlug, hasKeywordForSlug } from "./taxonomy.keywords.js";
 
+// Sözlükte anlam/kapsam/ilişki değişikliği olduğunda PATCH değil MINOR artırılır.
+// Bu sürüm semanticSignature içine girer; eski filtre kararları otomatik kullanılmaz.
 export const TAXONOMY_VERSION = "2.0.0";
 
 // Beklenen sözlük sayıları tek noktada tutulur. Bu kontrol, yorumlarda veya
