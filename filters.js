@@ -267,6 +267,22 @@ function passesLocalFilters(profile, filters) {
   const runtime = toNum(profile.runtime);
   if (filters.runtimeMin != null && runtime != null && runtime < filters.runtimeMin) return false;
   if (filters.runtimeMax != null && runtime != null && runtime > filters.runtimeMax) return false;
+  if (filters.metascoreMin != null || filters.metascoreMax != null) { const v = toNum(profile.metascore); if (v == null) { if (!includeUnknown) return false; } else if ((filters.metascoreMin != null && v < filters.metascoreMin) || (filters.metascoreMax != null && v > filters.metascoreMax)) return false; }
+  const gross = toNum(profile.boxOffice) ?? toNum(profile.revenue);
+  if (filters.revenueMin != null || filters.revenueMax != null) { if (gross == null) { if (!includeUnknown) return false; } else if ((filters.revenueMin != null && gross < filters.revenueMin) || (filters.revenueMax != null && gross > filters.revenueMax)) return false; }
+  if (filters.budgetMin != null || filters.budgetMax != null) { const v = toNum(profile.budget); if (v == null) { if (!includeUnknown) return false; } else if ((filters.budgetMin != null && v < filters.budgetMin) || (filters.budgetMax != null && v > filters.budgetMax)) return false; }
+  if (filters.adult != null) { const v = profile.adult; if (typeof v !== "boolean") { if (!includeUnknown) return false; } else if (v !== (filters.adult === true || filters.adult === "true")) return false; }
+  if (filters.watch_providers && (filters.watch_providers.include?.length || filters.watch_providers.exclude?.length)) {
+    const have = Array.isArray(profile.watch_providers) ? profile.watch_providers.map(x => String(x.id)) : [];
+    if (filters.watch_providers.include?.length && !filters.watch_providers.include.some(x => have.includes(String(x.id)))) return false;
+    if (filters.watch_providers.exclude?.some(x => have.includes(String(x.id)))) return false;
+    if (!Array.isArray(profile.watch_providers) && !includeUnknown) return false;
+  }
+  if (Array.isArray(filters.streamingCustom) && filters.streamingCustom.length) {
+    const results = Array.isArray(profile.streaming_custom_results) ? profile.streaming_custom_results : [];
+    const allMatched = filters.streamingCustom.every(name => results.some(r => r.matched === true && norm(r.platform) === norm(name)));
+    if (!allMatched) { if (!includeUnknown || results.length) return false; }
+  }
   if (filters.rated) { const r = matchRated(profile.rated, filters.rated); if (!r.match) return false; if (r.unknown && !includeUnknown) return false; }
   if (filters.award) { const r = matchAwards(profile.awards_ids, filters.award, "win"); if (!r.match) return false; if (r.unknown && !includeUnknown) return false; }
   if (filters.award_nom) { const r = matchAwards(profile.nominated_ids, filters.award_nom, "nom"); if (!r.match) return false; if (r.unknown && !includeUnknown) return false; }

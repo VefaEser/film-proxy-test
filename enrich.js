@@ -1,7 +1,8 @@
 // enrich.js — TMDB/OMDb zenginleştirme + OMDb Country/Language çapraz doğrulama + imdbID override.
 // Faz 3: OMDb Language original_language'ı EZMEZ (TMDB korunur, sadece TMDB boşsa OMDb kullanılır).
 //         OMDb Country TMDB'yi EZMEZ (union yapılır, bilgi kaybı yok).
-import { tmdb, omdbBest } from "./sources.js";
+import { tmdb, omdbBest, tavilySearch } from "./sources.js";
+import { callLLMWithFallback } from "./llm.js";
 
 export async function enrichClassic(env, movie, staleFields, outerSignal) {
   const need = new Set(staleFields); const updates = {}; const covered = new Set();
@@ -62,6 +63,19 @@ export async function enrichClassic(env, movie, staleFields, outerSignal) {
       }
 
       if (need.has("runtime")) { updates.runtime = Number(detail.runtime) || null; covered.add("runtime"); }
+      if (need.has("adult")) { updates.adult = typeof detail.adult === "boolean" ? detail.adult : null; covered.add("adult"); }
+      if (need.has("budget")) { updates.budget = Number(detail.budget) > 0 ? Number(detail.budget) : null; covered.add("budget"); }
+      if (need.has("revenue")) { updates.revenue = Number(detail.revenue) > 0 ? Number(detail.revenue) : null; covered.add("revenue"); }
+      if (need.has("watch_providers")) {
+        try {
+          const wp = await tmdb(env, `/movie/${movie.id}/watch/providers`, {}, outerSignal);
+          const tr = wp.results?.TR || wp.results?.US || null;
+          const all = tr ? [...(tr.flatrate || []), ...(tr.free || []), ...(tr.ads || []), ...(tr.rent || []), ...(tr.buy || [])] : [];
+          const uniq = new Map();
+          for (const x of all) if (x?.provider_id && !uniq.has(String(x.provider_id))) uniq.set(String(x.provider_id), { id: x.provider_id, name: x.provider_name, logo_path: x.logo_path || null, link: tr?.link || null, types: [ ...(tr?.flatrate || []).some(y => y.provider_id === x.provider_id) ? ["subscription"] : [], ...(tr?.free || []).some(y => y.provider_id === x.provider_id) ? ["free"] : [], ...(tr?.ads || []).some(y => y.provider_id === x.provider_id) ? ["ads"] : [], ...(tr?.rent || []).some(y => y.provider_id === x.provider_id) ? ["rent"] : [], ...(tr?.buy || []).some(y => y.provider_id === x.provider_id) ? ["buy"] : [] ] });
+          updates.watch_providers = [...uniq.values()]; covered.add("watch_providers");
+        } catch (e) { errors.push({ source: "tmdb_watch_providers", error: String(e.message || e) }); }
+      }
       const companies = Array.isArray(detail.production_companies) ? detail.production_companies : [];
       if (need.has("production_companies")) { updates.production_companies = companies.map(c => c.name); covered.add("production_companies"); }
       if (need.has("production_companies_ids")) { updates.production_companies_ids = companies.map(c => c.id); covered.add("production_companies_ids"); }
@@ -173,3 +187,42 @@ export function sanitizePeopleField(val) {
   }
   return out;
       } 
+
+
+export async function enrichCustomStreaming(env, movie, platformNames, useAI, outerSignal) {
+  const platforms = [...new Set((Array.isArray(platformNames) ? platformNames : []).map(x => String(x || "").trim()).filter(Boolean))].slice(0, 8);
+  if (!platforms.length) return [];
+  const original = movie.original_title || movie.title || "";
+  const localized = movie.title || original;
+  const year = String(movie.release_date || "").slice(0, 4) || String(movie.year || "");
+  const out = [];
+  for (const platform of platforms) {
+    const queries = [...new Set([`${original} ${year} ${platform} watch stream`, `${localized} ${year} ${platform} izle`].map(x => x.trim()).filter(Boolean))];
+    const allResults = [];
+    for (const query of queries) {
+      try {
+        const data = await tavilySearch(env, query, outerSignal);
+        for (const item of data.results || []) {
+          if (item?.url && !allResults.some(x => x.url === item.url)) allResults.push({ title: item.title || "", url: item.url, content: String(item.content || "").slice(0, 700) });
+        }
+      } catch (e) { console.warn("custom streaming search:", platform, e.message); }
+    }
+    let match = null;
+    if (useAI && allResults.length) {
+      try {
+        const prompt = `Film: ${original} (${year}). Yerel adı: ${localized}. İzleme platformu: ${platform}.
+Aşağıdaki arama sonuçları içinden yalnızca bu filmin bu platformda gerçekten izlenebildiğini açıkça destekleyen bir sonuç varsa eşleştir. Platformun ana sayfasını film sayfası gibi seçme. Kanıt yetersizse matched=false. URL olarak yalnızca verilen sonuç URL'lerinden birini aynen döndür. Sadece JSON: {"matched":true|false,"url":"verilen URL veya boş","reason":"kısa kanıt"}
+SONUÇLAR: ${JSON.stringify(allResults).slice(0, 9000)}`;
+        const raw = await callLLMWithFallback(env, prompt, 350, false, outerSignal, { method: "custom_streaming_match", hasSemantic: false, maxAttempts: 2, timeoutMs: 18000 });
+        const m = String(raw || "").match(/\{[\s\S]*\}/);
+        const parsed = m ? JSON.parse(m[0]) : null;
+        if (parsed?.matched === true && allResults.some(x => x.url === parsed.url)) match = { url: parsed.url, reason: String(parsed.reason || "") };
+      } catch (e) { console.warn("custom streaming AI:", platform, e.message); }
+    }
+    out.push({ platform, matched: !!match, url: match?.url || null, reason: match?.reason || null,
+      google_original: `https://www.google.com/search?q=${encodeURIComponent(`${original} ${year} ${platform}`.trim())}`,
+      google_localized: `https://www.google.com/search?q=${encodeURIComponent(`${localized} ${year} ${platform}`.trim())}`,
+      searched: allResults.length > 0 });
+  }
+  return out;
+}

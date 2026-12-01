@@ -3,7 +3,7 @@ import { FIELD_DEFS, FIELD_RULES, SEMANTIC_FIELDS, LLM_FIELDS, CHARACTER_TRAITS_
 import { isValidSlugForCategory } from "./taxonomy.config.js";
 import { getProfileRowsBatch, getFieldRowsBatch, getFieldRows, putFieldRowsBatch, putProfileRowsBatch, putFieldRows, putProfileRow, getProfileRow, findStaleFields, movieKey, yearOf, getVerdictsBatch, putVerdictsBatch, getFilmmapCache, getMetatakeExtendedCache, getSiteRatingForMovie, getSiteRatingsBatch, getVisualProfilesBatch } from "./db.js";
 import { callLLMWithFallback, getPromptTemplate } from "./llm.js";
-import { enrichClassic, sanitizePeopleField } from "./enrich.js";
+import { enrichClassic, enrichCustomStreaming, sanitizePeopleField } from "./enrich.js";
 import { filmmapLocations, metatakeExtended, wikidataBatch, fetchSubtitleDensity } from "./sources.js";
 import { buildFilterSentence, buildFilterContext, semanticSignature, hasSemanticFilters, ratioFieldsNeeded, locationFieldsNeeded, taxonomyFieldsNeeded, evaluateFilters, getLocationCount } from "./filters.js";
 import { getAllConfig, getMovieLists } from "./config.js";
@@ -762,6 +762,9 @@ export async function handleResearchStream(env, body, controller, signal) {
           );
 
           Object.assign(p.profile, classic.updates);
+          if (Array.isArray(filters.streamingCustom) && filters.streamingCustom.length && settings.useWebResearch) {
+            p.profile.streaming_custom_results = await enrichCustomStreaming(env, p.movie, filters.streamingCustom, settings.useAI, signal);
+          }
 
           if (classic.errors?.length) {
             p.sourceErrors.push(...classic.errors);
