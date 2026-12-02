@@ -1,732 +1,620 @@
 # KESTİK
-## Film Keşif, Araştırma ve Görsel Analiz Sistemi
+## Film Keşif, Araştırma, Metadata Zenginleştirme ve Görsel Analiz Sistemi
 
-Kestik; farklı film veri kaynaklarını bir araya getiren, kullanıcıların gelişmiş filtrelerle film keşfetmesini sağlayan, film bilgilerini zenginleştiren, yapay zekâ destekli araştırma ve görsel analiz özellikleri sunan modüler bir film keşif sistemidir.
+> **Belge amacı:** Bu README, `film-proxy-test` backend deposu ile ayrı `vefaeser.github.io` frontend deposunda kod değişikliği yapacak geliştiricinin mimariyi, istek akışını, veri modelini, modül sınırlarını, dış servisleri, güvenlik kurallarını ve dağıtım süreçlerini anlayabilmesi için hazırlanmıştır.
+>
+> **Ortam notu:** Bu belge test ortamını anlatır. Canlı ve test ortamlarının URL'leri, veritabanları, secret değerleri ve dağıtım hedefleri birbirine karıştırılmamalıdır. Secret değerleri hiçbir zaman bu belgeye veya kaynak koda yazılmaz.
 
-Sistem; kullanıcı arayüzü, backend, harici veri kaynakları, yapay zekâ servisleri, görsel işleme altyapısı ve veritabanı olmak üzere birbirinden ayrılmış bileşenlerden oluşur.
+## 1. Projenin amacı ve sınırları
 
-Bu mimarinin temel amacı, kullanıcı arayüzünü sunucu işlemlerinden ayırmak, gizli anahtarları güvenli biçimde korumak, veri kaynaklarını birbirinden bağımsız kullanabilmek ve yapılan değişiklikleri canlı sisteme aktarmadan önce test edebilmektir.
+Kestik, TMDB merkezli film keşfini; metadata zenginleştirme, deterministik ve anlamsal filtreleme, web araştırması, kullanıcı listeleri/puanlamaları, film görseli toplama ve çok modlu görsel analiz ile birleştiren modüler bir sistemdir.
 
------
+Sistem iki ayrı kaynak kodu deposuna ayrılmıştır:
 
-# 1. Genel sistem mimarisi
+| Katman | Depo | Sorumluluk |
+|---|---|---|
+| Backend | [VefaEser/film-proxy-test](https://github.com/VefaEser/film-proxy-test) | API, iş mantığı, dış servis çağrıları, kimlik doğrulama, Turso erişimi, araştırma ve analiz |
+| Frontend | [VefaEser/vefaeser.github.io](https://github.com/VefaEser/vefaeser.github.io) | Statik HTML/CSS/JavaScript arayüzü, filtre kontrolleri, arama akışı, film kartları ve kullanıcı arayüzleri |
 
-Kestik tek bir sunucudan oluşmaz. Farklı görevleri yerine getiren servisler birlikte çalışır.
+Test backend adresi: `https://film-proxy-test.vercel.app`
 
-| Bileşen | Görevi |
-|---|---|
-| Hugging Face Spaces | Kullanıcı arayüzünü barındırır |
-| GitHub | Backend kaynak kodunun ve sürüm geçmişinin tutulduğu ana depodur |
-| Vercel | Node.js backend fonksiyonlarını çalıştırır |
-| Cloudflare Workers | Proxy, sunucu tarafı yönlendirme ve gizli yapılandırma entegrasyonlarını yürütür |
-| Turso | Kalıcı veritabanı hizmetini sağlar |
-| TMDB | Film kataloğu ve temel film verilerini sağlar |
-| OMDb | IMDb ve diğer film bilgileri için ek veri kaynağıdır |
-| Tavily | Web araştırması ve bilgi bulma işlemlerini destekler |
-| Gemini | Birincil yapay zekâ analiz servisidir |
-| Groq | Yapay zekâ işlemleri için yedek model sağlayıcısıdır |
-| Crawlora | Görsel toplama altyapısını destekler |
+Frontend test arayüzü kaynak deposu: `https://github.com/VefaEser/vefaeser.github.io`  
+Frontend'in backend'e bağlandığı API adresi frontend JavaScript dosyalarında tanımlıdır; yeni ortam oluştururken tüm `API_BASE` tanımlarını birlikte kontrol edin.
 
-Bileşenlerin her biri kendi sorumluluğuna sahiptir. Bir serviste meydana gelen sorun, mümkün olduğunca diğer bileşenlerin çalışmasını engellemeyecek şekilde ele alınır.
+### Temel mimari kararlar
 
-## 1.1. Sistem akışının özeti
+1. Frontend statiktir; Node.js sunucusu veya veritabanı bağlantısı çalıştırmaz.
+2. API ve gizli anahtar gerektiren bütün işlemler backend'de yapılır.
+3. Test ve canlı ortamın Vercel değişkenleri, Turso veritabanları ve dış servis anahtarları ayrıdır.
+4. TMDB temel katalog kaynağıdır. Diğer kaynaklar belirli alanları tamamlamak veya doğrulamak için kullanılır.
+5. Mümkün olan filtreler mevcut metadata ve kurallarla değerlendirilir. Her film veya her filtre için AI çağrısı yapılmaz.
+6. Metin tabanlı araştırma profili ile görsel analiz kanıtları ayrı tutulur.
+7. Veritabanı şema değişiklikleri sıralı SQL migration dosyalarıyla yapılır.
+8. Taksonomi sözlükleri, uygulama mantığı ve kullanıcı tarafından değiştirilebilir ayarlar aynı şey değildir; bunları tek bir yapı altında gelişigüzel birleştirmeyin.
+
+## 2. Çalışma mimarisi
+
+### 2.1. Genel istek akışı
 
 ```text
-KULLANICI
-   |
-   v
-HUGGING FACE
-Statik web arayüzü
-   |
-   v
-API İSTEKLERİ
-   |
-   v
-BACKEND / VERCEL
-Node.js Functions
-   |
-   +----------------------+
-   |                      |
-   v                      v
-CLOUDFLARE WORKER       BACKEND MODÜLLERİ
-Proxy / Entegrasyon     API / İş mantığı
-   |                      |
-   +----------+-----------+
-              |
-     +--------+--------+
-     |        |        |
-     v        v        v
-   TMDB     OMDb    Tavily
-     |
-     v
-Film verilerinin
-birleştirilmesi
-     |
-     +----------------------+
-     |                      |
-     v                      v
-GEMINI / GROQ          TURSO
-AI analizleri          Kalıcı kayıt
-     |
-     v
-Görsel ve metin
-analiz sonuçları
-     |
-     v
-Kullanıcı arayüzüne
-sonuçların aktarılması
+Kullanıcı / Tarayıcı
+        |
+        v
+vefaeser.github.io (statik frontend)
+        |
+        | HTTPS / JSON / Cookie / SSE
+        v
+film-proxy-test.vercel.app
+        |
+        v
+Vercel Node.js Function: api/worker.js
+        |
+        | Node HTTP <-> Fetch Request/Response adaptasyonu
+        v
+index.js (ortak API yönlendiricisi / Worker uyumlu uygulama)
+        |
+        +------------------+-------------------+-------------------+
+        |                  |                   |
+        v                  v                   v
+ auth.js / users.js   research.js /       admin.js / social.js
+                     filters.js / llm.js
+        |                  |                   |
+        +------------------+-------------------+
+                           |
+            +--------------+---------------+
+            |              |               |
+            v              v               v
+          Turso          TMDB / OMDb    Tavily / FilmMap /
+          (libSQL)       / Wikidata     MetaTake / subtitles /
+                                        Crawlora / Wikimedia
+            |
+            v
+       Cache, profiles, fields, verdicts,
+       user data, queues, telemetry, visual profiles
 ```
 
-Bu şema sistemin işlevsel bileşenlerini gösterir. Gerçek isteklerin hangi servis üzerinden geçtiği, ilgili API uç noktasının yapılandırmasına bağlıdır.
+Vercel giriş dosyası `api/worker.js`'dir. `vercel.json`, gelen URL yollarını bu fonksiyona yönlendirir. Bu dosya Node.js HTTP isteğini Fetch API `Request` nesnesine dönüştürür, ortak uygulamanın `fetch()` metodunu çağırır ve yanıtı tekrar Vercel `res` nesnesine aktarır. Uzun süren arka plan işleri için `@vercel/functions` içindeki `waitUntil` kullanılır.
+
+`index.js`, Cloudflare Worker biçimindeki `fetch(request, env, ctx)` arayüzünü dışa aktarır. Bu, uygulama mantığının çalışma ortamından ayrılmasını sağlar. Vercel adaptörü aynı uygulamayı Node.js Functions üzerinde çalıştırır.
+
+### 2.2. Vercel ve Cloudflare görev ayrımı
+
+**Vercel, test API'sinin aktif backend çalışma ortamıdır.** Tarayıcının `/research`, `/auth/*`, `/user/*`, `/admin/*` ve diğer API istekleri Vercel'e gider. Cloudflare Worker, bu API trafiğinin önünde duran genel amaçlı proxy olarak belgelenmemelidir.
+
+Cloudflare yapılandırması (`wrangler.json`) zamanlanmış görev tetikleme rolünü korur. Test Worker'ın `scheduled()` metodu, `VERCEL_TASK_RUNNER_URL` adresine `TASK_RUNNER_SECRET` ile yetkilendirilmiş POST isteği göndererek Vercel'deki `/internal/run-admin-tasks` uç noktasını tetikler. Böylece zamanlanmış görevlerin veritabanı işlemleri Vercel backend tarafından yapılır.
+
+Bu nedenle:
+
+- Genel API çağrılarının hedefi Vercel'dir.
+- Cloudflare Cron yalnızca zamanlanmış görev tetikleyicisidir.
+- Cloudflare Cron ayarını değiştirirken Vercel görev URL'si ve ortak secret birlikte kontrol edilmelidir.
+- `TASK_RUNNER_SECRET` frontend'e gönderilmez.
+- Test Cron'u canlı Vercel URL'sine yönlendirilmemelidir.
+
+### 2.3. Çalışma zamanı ve paket yapısı
+
+Backend `package.json` ayarları:
+
+- `type: module`: ES Modules kullanılır (`import` / `export`).
+- Node.js sürümü `>=22` olmalıdır.
+- `api/worker.js`: Vercel fonksiyon girişidir.
+- `@libsql/client`: Turso/libSQL istemcisi.
+- `@vercel/functions`: Vercel arka plan işlerinde `waitUntil`.
+- `sharp`: Vercel tarafında görsel dönüştürme.
+
+Yeni bir backend modülü eklerken ESM uyumunu, Node 22 çalışma zamanını ve Vercel fonksiyon sınırlarını koruyun.
+
+## 3. Depo yapısı ve dosya sorumlulukları
+
+### 3.1. Backend deposu
+
+| Dosya / klasör | Sorumluluk ve değişiklik yaparken dikkat edilecekler |
+|---|---|
+| `api/worker.js` | Vercel Node.js HTTP giriş noktası. URL rewrite çözümleme, body sınırı, küçük görsel üretimi, Fetch API adaptasyonu ve yanıt akışı burada. API iş kurallarını buraya taşımayın. |
+| `index.js` | Ortak uygulama giriş noktası. API rotalarını ayırır, kimlik doğrulama/izin kontrollerinin ilgili modüllere yönlenmesini sağlar, CORS başlıklarını son katmanda uygular. |
+| `worker-core.js` | `db.js`, `llm.js`, `sources.js`, `filters.js`, `enrich.js`, `research.js`, `config.js` ve `visual-analysis.js` dışa aktarımlarını bir araya getiren re-export katmanı. |
+| `auth.js` | Kayıt, giriş, oturum, çıkış, şifre kurtarma/değiştirme, hesap adı ve yönetici oturumu işlemleri. Güvenlik ve cookie davranışı burada. |
+| `users.js` | Kullanıcı profili, listeler, kullanıcı puanları, oylar, CSV içe aktarma, dışa açık kullanıcı bilgileri ve kullanıcıya bağlı film işlemleri. |
+| `social.js` | Yorum, mesaj, öneri ve yöneticiye iletişim gibi sosyal işlemler. Rate limit kontrolleri içerir. |
+| `admin.js` | Yönetici paneli API'si, kullanıcı/film/kart yönetimi, toplu işlemler, içe aktarma ve yetki kontrolleri. |
+| `admin-task-queue.js` | Kuyruklanmış yönetici görevlerinin işlenmesi. Zamanlanmış tetikleyici doğrudan bu modülün yerine geçmez; çağrı `index.js` üzerinden yapılır. |
+| `db.js` | Uygulamanın veritabanı erişim fonksiyonları, film profilleri/alanları, önbellekler, filtre kararları, LLM telemetrisi, görsel profiller ve yardımcı işlemler. |
+| `turso-adapter.js` | Worker uyumlu libSQL adaptörü. |
+| `turso-adapter-node.js` | Node.js uyumlu libSQL adaptörü. |
+| `turso-adapter-core.js` | Adaptörlerin ortak bağlantı/DB arayüzü mantığı. |
+| `fields.config.js` | Film alanlarının tanımları, alan kaynakları, TTL kuralları, anlamsal alan grupları ve şema/taksonomi sürüm referansları. |
+| `taxonomy.config.js` | Taksonomi sürümü ve taksonomi kataloglarının birleştirilmesi/doğrulanması. |
+| `taxonomy.keywords.js` | TMDB keyword eşleştirme sözlüğü. |
+| `taxonomy.subgenres.js` | Alt tür kataloğu. |
+| `taxonomy.themes.js` | Tema kataloğu. |
+| `taxonomy.tropes.js` | Trope/anlatı kalıbı kataloğu. |
+| `filters.js` | Filtre cümlesi/bağlamı, anlamsal imza, gerekli alanların belirlenmesi ve film filtre kararları. |
+| `pagination.js` | Backend sayfa boyutunun doğrulanması ve normalize edilmesi. |
+| `sources.js` | TMDB, OMDb, Tavily, FilmMap, MetaTake, Wikidata, altyazı ve görsel kaynaklarına erişim. Kaynak anahtarı rotasyonu ve kaynak önbellekleri de burada. |
+| `enrich.js` | TMDB/OMDb üzerinden klasik metadata zenginleştirme ve alanların kaynaklar arasında birleştirilmesi. |
+| `llm.js` | Gemini/Groq istemcileri, model zincirleri, fallback, prompt şablonları, çağrı bütçeleri ve hata/anahtar yönetimi. |
+| `research.js` | Film araştırma akışının orkestrasyonu; profil ve alan verilerini okuma, eksikleri belirleme, kaynakları çağırma, AI sınıflandırma, filtre kararı ve SSE ilerleme mesajları. |
+| `crawlora-images.js` | Crawlora IMDb başlığına bağlı still-frame toplama ve kaynak eşleştirme kontrolleri. |
+| `visual-analysis.js` | Görsel örneklerin çok modlu AI ile analiz edilmesi ve görsel profilinin kaydedilmesi. Metin profiliyle aynı veri kümesi değildir. |
+| `config.js` | Yönetim panelinden okunup değiştirilebilen sistem yapılandırmaları, filtre açıklamaları ve statik seçeneklerin sunulması. |
+| `cors.js` | İzin verilen origin listesi ve merkezi CORS başlıkları. |
+| `migrations/` | Sıralı Turso SQL şema/veri dönüşümü dosyaları. Uygulanmış migration dosyaları yeniden yazılmaz. |
+| `scripts/turso-migrate.mjs` | Migration dosyalarının veritabanı üzerinde durum/uygulama kontrolü. |
+| `.github/workflows/` | Kod doğrulama, migration ve diğer otomasyon iş akışları. |
+| `vercel.json` | Vercel build/route/fonksiyon yapılandırması. |
+| `wrangler.json` | Cloudflare test Worker yapılandırması ve Cron tetikleyicisi. |
+
+### 3.2. Frontend deposu
+
+Frontend, kök dizinde statik dosyalardan oluşur. `index.html` script yükleme sırasını belirler. Script etiketleri `defer` kullansa da HTML'deki sıraları korunmalıdır; dosyalar global fonksiyon ve değişkenler üzerinden birbirine bağlıdır.
+
+| Dosya | Sorumluluk |
+|---|---|
+| `index.html` | Sayfa iskeleti, filtre kontrolleri, form elemanları, sayfa boyutu ve script yükleme sırası. HTML input `min/max/step`, `maxlength` değerleri backend doğrulamasından bağımsız UI sınırlarıdır. |
+| `styles.css` | Sayfa görünümü, kartlar, paneller, filtre kontrolleri, mobil düzen ve durum stilleri. |
+| `app-priorities.js` | Dil/ülke/şirket/kişi gibi seçeneklerin öncelik sıraları ve sabit yardımcı kataloglar. |
+| `app-defs.js` | API adresi, arama sabitleri, yardımcı fonksiyonlar, filtreleri toplama, TMDB Discover parametrelerini oluşturma ve araştırma isteği gönderme. |
+| `app-taxonomy.subgenres.js` | Alt tür UI kataloğu. |
+| `app-taxonomy.tropes.js` | Trope UI kataloğu. |
+| `app-taxonomy.themes.js` | Tema UI kataloğu. |
+| `app-taxonomy.js` | Taksonomi kataloglarını ve TMDB keyword haritasını birleştiren katman. |
+| `app-ms.js` | Çoklu seçim (multi-select), dinamik seçenek araması, debounce ve filtre seçimi davranışı. |
+| `app-render.js` | Film kartları, kaynak bilgisi, detayların açılması, kart yenileme, görsel galeri ve lightbox. |
+| `app-2.js` | Arama döngüsü, keyword/no-keyword havuzları, sonraki sonuçlar, ilerleme/şeffaflık raporu ve toplu kart yenileme. |
+| `user-ui1.js` | Kayıt/giriş/oturum ve kullanıcı arayüzünün ilk bölümü. |
+| `user-ui2.js` | Profil, şifre, hesap adı, ortak UI yardımcıları ve diğer kullanıcı UI modüllerine açılan `_internal` arayüzü. |
+| `user-ui3.js` | Yönetici paneli, kart yönetimi ve yönetici işlemleri. `user-ui2.js` tarafından sunulan ortak yardımcıları kullanır. |
+| `user-ui4.js` | Kullanıcı önerileri, görsel/renk analizine ilişkin arayüz ve ek etkileşimler. `user-ui2.js` ortak arayüzüne bağımlıdır. |
+| `diagnostics.js` | Yönetici için teşhis paneli. |
+| `bootcheck.js` | İsteğe bağlı açılan başlangıç/bağımlılık teşhisi; normal kullanımda otomatik çalıştırılmamalıdır. |
+
+### 3.3. Frontend script sırası
+
+Mevcut `index.html` içindeki sıra bir bağımlılık sözleşmesidir. Özellikle:
+
+1. `app-priorities.js`
+2. `app-defs.js`
+3. Taksonomi veri dosyaları (`app-taxonomy.subgenres.js`, `app-taxonomy.tropes.js`, `app-taxonomy.themes.js`)
+4. `app-taxonomy.js`
+5. `app-ms.js`
+6. `app-render.js`
+7. `app-2.js`
+8. `user-ui1.js` – `user-ui4.js`
+9. `diagnostics.js`
 
------
+Bir dosyayı bu sıranın dışına taşımak global değişkenlerin tanımlanmadan kullanılmasına, `UserUI._internal` veya taksonomi verisinin bulunamamasına neden olabilir. Yeni bir script eklenirse yükleme sırasını ve `defer` davranışını birlikte kontrol edin.
 
-# 2. Hugging Face – Kullanıcı arayüzü
+## 4. API istekleri ve rotalar
 
-Hugging Face Spaces, Kestik'in kullanıcı tarafından görülen web arayüzünü barındırır.
+`index.js`, gelen isteği path ve HTTP methoduna göre ilgili modüle aktarır. DB gerektiren rotalar veritabanı bağlantısı yoksa işleme başlamadan `503` döndürür.
 
-Arayüzün statik olarak sunulması sayesinde kullanıcı arayüzü, backend sunucusundan bağımsız biçimde çalışabilir.
+Aşağıdaki tablo, yönlendirici ve modüllerde görülen ana rota gruplarını özetler. Bir endpoint'e yeni parametre veya davranış eklemeden önce ilgili handler içindeki method, body, auth ve izin kontrollerini okuyun.
 
-Hugging Face tarafının temel görevleri:
+| Rota / grup | Method | İşlev / handler |
+|---|---|---|
+| `/health` | GET | Backend, model zincirleri ve servis anahtarı varlık durumunu raporlar. Secret değerlerini döndürmemelidir. |
+| `/tmdb/*` | GET | TMDB proxy/route işlemleri (`sources.js`). |
+| `/omdb` | GET | OMDb proxy işlemi. |
+| `/image/thumbnail` | GET, OPTIONS | Vercel adaptöründe görseli WebP'ye dönüştürüp gerçek çıktı boyutunu 20 KiB altında doğrulama. |
+| `/images` | GET | Filmle ilişkili görsel kaynaklarını toplama/normalize etme (`sources.js`). |
+| `/visual/analyze` | POST | Oturum açmış kullanıcı için film görsel analizi. |
+| `/movie/details` | POST | Film detay/metadata zenginleştirme (`research.js`). |
+| `/research` | POST | Film araştırma ve filtreleme akışı; SSE (`text/event-stream`) döndürür. |
+| `/llm-interactions` | POST | Araştırma akışıyla aynı handler'a yönlendirilen uyumluluk yolu. |
+| `/auth/*` | GET/POST | Kayıt, giriş, çıkış, oturum, kurtarma ve şifre işlemleri (`auth.js`). |
+| `/user/*` | GET/POST/PUT/DELETE | Profil, liste, puan, CSV, oy ve kullanıcı işlemleri (`users.js`). |
+| `/movie/rating-stats/*` | GET | Film kullanıcı puanı istatistikleri (`users.js`). |
+| `/movie/rating-users/*` | GET | Film puanı veren kullanıcılar (`users.js`). |
+| `/social/*` | GET/POST/PUT/DELETE | Yorum, mesaj, öneri ve iletişim işlemleri (`social.js`). |
+| `/admin/*` | GET/POST/PUT/DELETE | Yönetici işlemleri (`admin.js`) veya `index.js` içindeki özel yönetici uçları. |
+| `/internal/run-admin-tasks` | POST | `TASK_RUNNER_SECRET` ile korunan, zamanlanmış görev kuyruğu tetikleyicisi. |
+| `/static/options` | GET | Backend'in statik filtre seçenekleri. |
+| `/metatake/locations` | GET | MetaTake konum seçenekleri. |
+| `/filmmap/locations` | GET | FilmMap konum seçenekleri. |
 
-- Web sayfasını kullanıcıya sunmak.
-- Film arama ve filtreleme kontrollerini göstermek.
-- Kullanıcı seçimlerini toplamak.
-- Backend API isteklerini göndermek.
-- Gelen film sonuçlarını görüntülemek.
-- Film posterlerini ve detaylarını sunmak.
-- Kullanıcı listelerini ve diğer arayüz özelliklerini yönetmek.
-- Görsel galeriyi ve analiz sonuçlarını göstermek.
+### 4.1. Araştırma SSE protokolü
 
-### 2.1. Statik frontend mimarisi
+`/research` klasik tek JSON yanıtı değildir. Backend `TransformStream` üzerinden Server-Sent Events üretir. Mesajlar `data: <JSON>\n\n` biçimindedir. Frontend `app-defs.js` bu akışı okuyup `app-2.js` içindeki arama/ilerleme görünümünü besler.
 
-Hugging Face üzerinde Docker veya sürekli çalışan bir Node.js sunucusuna ihtiyaç duymayan statik frontend yaklaşımı kullanılır.
+Kodda kullanılan olay tipleri arasında `start`, `poolInfo`, `rule`, `step`, `progress`, `movie`, `done` ve `error` bulunabilir. Yeni olay eklerken hem backend üreticisini hem frontend tüketicisini birlikte güncelleyin. Bağlantı açık kaldığında heartbeat yorum satırı (`: ping`) gönderilir; bu satırlar JSON veri olayı değildir.
 
-HTML, CSS ve JavaScript dosyaları tarayıcıda çalışır.
+Araştırma handler'ı tek istekte en fazla 10 filmi işler. Frontend tarafındaki arama taraması daha geniş aday havuzundan sırayla küçük gruplar gönderir. Bu iki sınır birbirine karıştırılmamalıdır.
 
-Önemli ayrım:
+### 4.2. Kimlik doğrulama ve yetkilendirme
 
-**Hugging Face frontend, gizli API anahtarlarının tutulacağı yer değildir.**
+- Kullanıcı oturumu `auth.js` tarafından yönetilir; tarayıcı tarafında oturum cookie'si kullanılır.
+- Oturum cookie'si HttpOnly olacak şekilde tasarlanmıştır; frontend'in cookie içeriğini JavaScript ile okuması beklenmez.
+- Bazı yönetici çağrıları Bearer admin token veya kullanıcı oturumundaki yönetici/izin kontrolü üzerinden yetkilendirilebilir.
+- `admin.js` içindeki yönetici ve özel izin listeleri API yetkisinin kaynağıdır; UI'da butonu gizlemek tek başına güvenlik değildir.
+- Yeni endpoint'lerde oturum, admin ve özel izin gereksinimini handler seviyesinde de uygulayın.
+- CORS, `cors.js` ve ana yönlendiricinin son yanıt katmanında yönetilir. Cookie kullanıldığı için wildcard origin kullanılmamalıdır.
 
-TMDB, Gemini, Groq, OMDb ve diğer servislerin gizli anahtarları tarayıcıya gönderilmemelidir. Bu anahtarlarla ilgili işlemler sunucu tarafında gerçekleştirilmelidir.
+## 5. Film arama ve tarama mantığı
 
-### 2.2. Frontend'in backend ile iletişimi
+### 5.1. Frontend arama hazırlığı
 
-Kullanıcı bir film araması yaptığında:
+`app-defs.js` filtre formundaki değerleri tek bir filtre nesnesinde toplar ve TMDB Discover parametrelerine dönüştürür. Varsayılan sıralama `vote_average.desc` şeklindedir. `TARGET_COUNT`, `MAX_PAGE` ve `MAX_ITER` arama davranışının önemli sınırlarıdır; değiştirirken sonuç kalitesi, API çağrı sayısı ve süre üzerindeki etkisini değerlendirin.
 
-1. Arayüz kullanıcının filtrelerini toplar.
-2. İlgili API isteğini oluşturur.
-3. Yapılandırılmış backend adresine isteği gönderir.
-4. Backend işlemi gerçekleştirir.
-5. Sonuçları JSON biçiminde döndürür.
-6. Arayüz gelen sonuçları film kartlarına dönüştürür.
+### 5.2. İki aday havuzu
 
-Böylece kullanıcı arayüzü ile backend birbirinden bağımsız geliştirilebilir.
+`app-2.js` keyword kullanan ve kullanmayan adayları iki havuz olarak tarayabilir:
 
-### 2.3. Kullanıcı deneyimi
+- **Havuz A:** TMDB `with_keywords` parametresiyle eşleşen adaylar.
+- **Havuz B:** TMDB `without_keywords` parametresiyle keyword dışlama koşuluna göre gelen adaylar.
 
-Arayüzde amaçlanan temel özellikler:
+Havuzlar birleştirilirken TMDB film ID'siyle tekrarlar ayıklanır. Bir havuzun hata vermesi diğer havuzun kullanılmasını engellememelidir. Havuz istatistikleri arama ilerleme/şeffaflık görünümüne aktarılır.
 
-- Film yılı filtresi.
-- TMDB film puanı filtresi.
-- Ülke, dil ve tür seçimleri.
-- Birden fazla filtreyi aynı anda kullanabilme.
-- Dahil etme ve hariç tutma mantığı.
-- Film kartları ve posterler.
-- Film detaylarının genişletilmesi.
-- Kullanıcı film listeleri.
-- İzlenen, izlenmek istenen ve izlenmeyecek filmler.
-- Kullanıcı puanlamaları.
-- Görsel galeri ve analiz sonuçları.
+### 5.3. Tarama, filtre ve sonraki sonuçlar
 
-Arayüzün görevi veri üretmek değil, kullanıcı ile backend arasındaki etkileşimi sağlamaktır.
+1. Frontend filtreleri toplar.
+2. TMDB Discover parametreleri hazırlanır.
+3. Keyword/no-keyword adayları alınır ve birleştirilir.
+4. Adaylar tekrar etmeyecek biçimde taranır.
+5. Klasik metadata ve mevcut cache/profile bilgileri kullanılır.
+6. Gereken alanlar `research.js` tarafından araştırılır veya zenginleştirilir.
+7. `filters.js` filtreleri değerlendirir.
+8. Eşleşen filmler sıralanıp kartlara aktarılır.
+9. Sonraki sonuç isteği taramaya kaldığı yerden devam eder.
 
----
+Tarama sırasında sayfa sayısı, iterasyon sayısı, aday havuzu ve araştırma batch sınırları birlikte çalışır. Birini artırmak her zaman daha fazla sonuç anlamına gelmez; TMDB sayfa sınırları, araştırma süresi, Vercel fonksiyon süresi ve dış servis limitleri de hesaba katılmalıdır.
 
-# 3. GitHub – Kaynak kodu ve sürüm yönetimi
+## 6. Filtre motoru
 
-GitHub, sistemin backend kaynak kodunun ve proje yapılandırmasının tutulduğu merkezdir.
+Filtreleme mümkün olduğunca deterministik metadata üzerinden yapılır. Semantik alanlar gerektiğinde önceden araştırılmış film profili/alan kayıtları veya LLM değerlendirmeleriyle desteklenir.
 
-Burada uygulamanın sunucu tarafındaki mantığı, API modülleri, veritabanı işlemleri, migration dosyaları ve yardımcı betikleri bulunur.
+### 6.1. Üç durumlu seçim
 
-GitHub'ın temel görevleri:
+Çoklu seçim filtrelerinin temel davranışı:
 
-- Kaynak kodunu saklamak.
-- Değişiklikleri ve sürüm geçmişini takip etmek.
-- Modüllerin geliştirilmesini sağlamak.
-- Test ve canlı kodlarını ayrı tutmak.
-- Dağıtım sistemlerine kaynak sağlamak.
-- Kod incelemesi ve hata düzeltme süreçlerini desteklemek.
+- **Nötr:** Bu alan için kısıt yok.
+- **Dahil et:** Seçilen değerlerden uygun eşleşme gerekir.
+- **Hariç tut:** Seçilen değerler eşleşmemelidir.
 
-GitHub kendi başına film araması veya AI analizi gerçekleştirmez. Bu işlemleri çalıştıran kodu barındırır.
+Bir alanda hem dahil hem hariç seçim olduğunda çakışma politikası devreye girer. Frontend'deki çakışan filmleri dahil et kontrolü ve backend değerlendirmesi birbiriyle tutarlı kalmalıdır. UI değişikliği backend kuralını değiştirmez.
 
-### 3.1. Test ve canlı depo ayrımı
+### 6.2. Dil alanları
 
-Kestik geliştirme sürecinde test ve canlı ortamlar birbirinden ayrıdır.
+`original_language` ile `spoken_languages` aynı alan değildir:
 
-**Canlı depo:**
+- `original_language`: TMDB'deki filmin orijinal dili.
+- `spoken_languages`: Filmde konuşulan diller.
 
-`https://github.com/VefaEser/film-proxy`
+`languageOnlyOriginal` etkinse dil filtresi yalnızca orijinal dil üzerinden; değilse orijinal veya konuşulan diller üzerinden değerlendirilebilir. Bu ayrımı koruyun; OMDb `Language` alanını TMDB orijinal dilinin üzerine koşulsuz yazmayın.
 
-**Test deposu:**
+### 6.3. Alan tanımları ve anlamsal filtreler
 
-`https://github.com/VefaEser/film-proxy-test`
+`fields.config.js` her film alanı için kaynak, TTL ve bazı durumlarda tercih edilen kaynak gibi bilgileri tanımlar. `research.js` bu tanımları kullanarak hangi alanların gerektiğini belirler. `filters.js` filtre imzası ve değerlendirme mantığını yürütür.
 
-Test deposunda yapılan değişiklikler doğrudan canlı sistemin kaynak kodunu değiştirmez.
+Yeni bir filtre alanı eklemek genellikle yalnızca HTML input eklemek değildir. Gerekli olabilecek değişiklikler:
 
-Yeni özellikler önce test ortamında doğrulanmalı, ardından canlı sisteme aktarılmalıdır.
+1. `fields.config.js` alan tanımı ve alan grubu.
+2. `filters.js` alanı gerekli kılan mantık ve karşılaştırma.
+3. `research.js` alanı üreten/normalize eden işlem.
+4. `config.js` filtre açıklaması veya statik seçenekler.
+5. `taxonomy.config.js` ve ilgili taksonomi dosyaları (slug kataloğu gerekiyorsa).
+6. Frontend `index.html`, `app-defs.js`, `app-ms.js`, `app-render.js` ve taksonomi dosyaları.
+7. Gerekirse DB migration ve test.
 
----
+### 6.4. AI kapalı modu
 
-# 4. Vercel – Backend çalışma ortamı
+Frontend'de AI kullanımını kapatan seçenek, backend'e `useAI` durumunu aktarır. AI kapalıyken temel metadata ve deterministik eşleştirme yolları kullanılabilmelidir. AI gerektiren anlamsal alanlar için mevcut kayıt/cache yoksa sistem bu alanları AI açıkmış gibi sessizce üretmemelidir. `useWebResearch` ile `useAI` ayrı seçeneklerdir; birinin açık olması diğerinin otomatik açık olduğu anlamına gelmez.
 
-Vercel, Node.js tabanlı backend fonksiyonlarının çalıştırıldığı sunucu ortamıdır.
+## 7. Veri kaynakları ve zenginleştirme
 
-Hugging Face statik arayüzünün tek başına gerçekleştiremeyeceği işlemler burada yürütülür.
+| Kaynak | Kullanım |
+|---|---|
+| TMDB | Film arama, temel film kimliği, adlar, özet, tarih, poster, tür, ülke, orijinal/konuşulan diller, oy ve katalog metadata'sı. |
+| OMDb | IMDb ID/puan/oy ve ek film metadata'sı. TMDB alanlarını gelişigüzel ezmek için kullanılmaz. |
+| Tavily | Web araştırması ve kataloglarda bulunmayan bağlamsal bilgi arama. Sonuçlar doğrulanmadan kesin kabul edilmemelidir. |
+| FilmMap | Çekim lokasyonlarıyla ilgili araştırma ve konum verisi. |
+| MetaTake | Hikâyenin geçtiği yerler ve ilişkili film/anlatı bağlantıları gibi ek alanlar. |
+| Wikidata | Orijinal eser, çekim yeri/ülkesi, ödül ve ilişkili yapılandırılmış veriler. |
+| OpenSubtitles | Altyazı metninden diyalog yoğunluğu tahmini. |
+| SubSource / SubDL | Altyazı yoğunluğu için alternatif kaynaklar. |
+| Wikimedia Commons | Filmle ilişkili görsel kaynakları ve sahne görselleri. |
+| TMDB Images | Backdrop ve diğer film görselleri. |
+| Crawlora | IMDb başlığına bağlı still-frame/görsel toplama. |
 
-Backend'in sorumlulukları:
+### 7.1. Kaynak önceliği ve veri birleştirme
 
-- API isteklerini karşılamak.
-- İstekleri ilgili modüllere yönlendirmek.
-- Harici servislerle iletişim kurmak.
-- Kullanıcı kimlik doğrulamasını yürütmek.
-- Film verilerini işlemek.
-- Veritabanı işlemlerini gerçekleştirmek.
-- Yapay zekâ servislerini çağırmak.
-- Sonuçları frontend'e göndermek.
+`enrich.js` TMDB film detaylarını alır; gerekli alanları günceller. OMDb ek doğrulama ve tamamlayıcı kaynak olarak kullanılır. Örneğin TMDB `original_language` mevcutsa OMDb `Language` alanı bunu ezmemelidir. Ülke verisinde TMDB ve OMDb bilgileri birleştirilebilir; kaynaklar arası farklılıklar veri kaybına yol açacak şekilde tek taraflı silinmemelidir.
 
-### 4.1. Node.js Functions mimarisi
+`fields.config.js` kaynak/TTL tanımları alan bazında veri tazeliğini belirler. `db.js` bu alanların kaynak ve güncelleme bilgileriyle saklanmasını sağlar. Yeni bir veri kaynağı eklerken yalnızca API çağrısı yazmak yeterli değildir: alanın kaynağı, doğrulaması, normalizasyonu, cache TTL'si, hata davranışı ve kaynak açıklaması da ele alınmalıdır.
 
-Backend, Vercel'in standart Node.js Functions çalışma modeline uygun biçimde yapılandırılır.
+### 7.2. Altyazıdan diyalog yoğunluğu
 
-Temel bileşenler:
+Altyazı sağlayıcıları film süresiyle birlikte değerlendirilir. Metin uzunluğu için asgari karakter eşiği uygulanır. Kodda kullanılan normalize yaklaşım kabaca:
 
-- `api/worker.js`: Vercel fonksiyon giriş noktası.
-- `index.js`: Backend ana yönlendirme ve çalışma mantığı.
-- `worker-core.js`: Ortak çalışma mantığı.
+```text
+density = clamp( (subtitle_character_count / runtime_minutes) / 10, 0, 100 )
+```
 
-Bu yaklaşımın amacı, bütün API trafiğini tek bir belirsiz sunucu mimarisine bağlamak yerine Vercel'in desteklediği fonksiyon yapısından yararlanmaktır.
+Buna göre yaklaşık 1000 karakter/dakika %100 yoğunluğa karşılık gelir. Bu değer doğrudan konuşma süresinin ölçümü değildir; altyazı metni üzerinden yaklaşık bir göstergedir. Altyazı formatı, dosya boyutu, boş metin, dil ve runtime kontrolleri korunmalıdır.
 
-### 4.2. Modüler backend
+## 8. Yapay zekâ altyapısı
 
-Backend işlemleri farklı JavaScript modüllerine ayrılmıştır.
+### 8.1. Sağlayıcılar ve model zincirleri
 
-Bu sayede kullanıcı yönetimi, film araştırması, veritabanı ve görsel analiz gibi işlevler birbirinden bağımsız geliştirilebilir.
+`llm.js` Gemini ve Groq çağrılarını tek bir katmanda toplar. Model zincirleri ve varsayılan modeller bu dosyada tanımlanır; environment variable üzerinden override edilen model seçimi de burada ele alınır.
 
----
+Kod tabanındaki model zincirleri:
 
-# 5. Cloudflare Workers – Proxy ve sunucu tarafı entegrasyon
+- Gemini: `gemini-3.8-flash` → `gemini-3.7-flash` → `gemini-3.6-flash` → `gemini-3.5-flash-lite` → `gemini-3.1-flash-lite`
+- Groq: `openai/gpt-oss-120b` → `openai/gpt-oss-20b`
 
-Cloudflare Workers, Kestik mimarisinde proxy ve sunucu tarafı entegrasyon görevlerini destekler.
+Görsel analiz modülünde ayrıca görsel modele ilişkin kendi model/çağrı politikası bulunabilir. Metin LLM zincirini değiştirirken görsel analiz modelini otomatik olarak değiştirmeyin.
 
-Özellikle harici servislerle iletişim ve gizli yapılandırmaların korunması açısından önemlidir.
+### 8.2. Fallback, bütçe ve kota koruması
 
-Cloudflare tarafındaki temel ilkeler:
+`callLLMWithFallback()` uygun sağlayıcı/model zincirini yönetir. Kodda sağlayıcılar arasında zaman bütçesi paylaşımı, model/anahtar hata durumu, RPM kontrolü, in-flight lock, yeniden deneme/backoff ve çağrı telemetrisi bulunur.
 
-- Gizli anahtarlar istemci tarafına gönderilmez.
-- API erişimleri sunucu tarafında gerçekleştirilir.
-- Test ve canlı Worker yapılandırmaları birbirinden ayrılır.
-- Backend ile Worker arasındaki iletişim açıkça tanımlanır.
-- Test işlemleri canlı Worker üzerinde yürütülmez.
+Bir modeli veya sağlayıcıyı değiştirirken şu uyumlulukları doğrulayın:
 
-### 5.1. Test Worker
+- İstenen JSON çıktı şeması ve alan adları.
+- Modelin desteklediği araç/arama modu.
+- Maksimum çıktı token sayısı.
+- Timeout ve toplam istek deadline'ı.
+- Sağlayıcı TPM/RPM ve günlük kota limitleri.
+- Hata sınıflandırması ve fallback sırası.
+- Cache anahtarı ve prompt sürümü.
 
-Test ortamındaki Worker:
+LLM başarısız olduğunda hatayı başarılı/boş veri gibi göstermeyin. Kaynak hata bilgisi ile geçerli ama boş analiz sonucu birbirinden ayrılmalıdır.
 
-`https://film-api-proxy-test` değil, yapılandırılmış test adresi olan:
+### 8.3. Prompt ve sonuç cache'i
 
-`https://film-api-proxy.stavaft.workers.dev`
+Prompt şablonları `config.js`/`llm.js` üzerinden yönetilir ve değişikliklerinde prompt cache invalidation dikkate alınır. DB tarafında model çağrıları, model/sağlayıcı ve kullanım telemetrisi tutulur. Analiz sonucu cache'inde film kimliği, alan, model/prompt sürümü, kaynak ve zaman bilgileri birbirinden ayırt edilebilir olmalıdır.
 
-Bu servis test ortamına aittir.
+AI prompt çıktısında yeni alan eklemek, `fields.config.js`, `research.js` normalizasyonu, filtre değerlendirmesi, frontend render ve gerekirse migration ile birlikte ele alınmalıdır.
 
-Canlı Worker:
+## 9. Görsel toplama ve görsel analiz
 
-`https://film-proxy.stavaft.workers.dev`
+### 9.1. Görsel toplama
 
-Test ve canlı Worker'ın ayrı tutulması, test sırasında canlı sistemin etkilenmesini önlemeye yardımcı olur.
+`/images` rotası `sources.js` üzerinden filmle ilişkili görselleri toplar. TMDB backdrops, Wikimedia/Wikidata görselleri ve ilgili kaynaklar normalize edilir, yinelenenler ayıklanır ve temsilî örnekler seçilir. `crawlora-images.js`, IMDb başlık kimliği üzerinden Crawlora still-frame uç noktasını kullanır; görselin istenen IMDb başlığına ait olduğuna ilişkin kontrolleri korur.
 
----
+Görselin galeriye eklenmesi, görselin AI tarafından analiz edildiğini veya analiz sonucunun DB'ye kaydedildiğini göstermez. Toplama, saklama ve analiz ayrı aşamalardır.
 
-# 6. Turso – Kalıcı veritabanı
+### 9.2. 20 KiB küçük görsel politikası
 
-Turso, sistemin kalıcı verilerinin saklandığı veritabanı hizmetidir.
+`api/worker.js` `/image/thumbnail` yolunda kaynak host allowlist kontrolü yapar, görseli `sharp` ile WebP'ye dönüştürür ve gerçek çıktı byte sayısını kontrol eder. 20 KiB sınırının altına indirilemeyen görsel için orijinal dosyayı geri döndürmek yerine hata yanıtı verilir. Bu sınırın korunması için yalnızca genişlik/kalite parametrelerine bakmayın; gerçek dönüştürülmüş çıktı boyutunu doğrulayın.
 
-Backend, veritabanına sunucu tarafındaki adaptör üzerinden erişir.
+Görsel kaynağı allowlist'i güvenlik sınırıdır. Yeni host eklemeden önce HTTPS, yönlendirme hedefi, SSRF riski ve dosya türü doğrulamasını değerlendirin.
 
-Veritabanı; kullanıcıların, film listelerinin, puanlamaların ve sistem tarafından saklanması gereken diğer kayıtların tutulması için kullanılır.
+### 9.3. Görsel analiz
 
-### 6.1. Veritabanı adaptörü
+`visual-analysis.js`, seçilen film karelerini çok modlu modele göndererek yalnızca görüntüde doğrudan gözlenebilen özellikleri sınıflandırır. Örnek alanlar:
 
-`db.js` ve `turso-adapter.js` gibi modüller, backend ile veritabanı arasındaki erişim katmanını oluşturur.
+- Gündüz/gece/alacakaranlık.
+- İç/dış mekân.
+- Renkli/siyah-beyaz/sepya.
+- Kamera açısı, kadraj, kompozisyon, perspektif, alan derinliği ve ışık.
+- Görsel stil ve tekrarlayan teknik görsel özellikler.
 
-Adaptör yaklaşımı sayesinde veritabanı bağlantı ayrıntıları uygulamanın diğer modüllerinden ayrılır.
+Tek bir sabit kareden kamera hareketi gibi zamansal özellikler çıkarılmamalıdır. Geçersiz kareler ve bilinmeyen değerler oranların paydasına yanlışlıkla eklenmemelidir.
 
-### 6.2. Migration sistemi
+Görsel analiz sonucu ayrı visual profile yapısında tutulur. `research.js` uygun analiz tamamlandığında görsel kanıtı metin profilinin filtreleme görünümüne kontrollü olarak ekleyebilir. Görsel alanlar metin LLM alanlarını doğrudan ezmemelidir.
 
-`migrations/` klasöründe veritabanı şema değişiklikleri sıralı SQL dosyalarıyla tutulur.
+## 10. Veritabanı ve veri modeli
 
-Migration sistemi:
+### 10.1. Turso / libSQL
 
-- Tabloları oluşturur.
-- Gerekli sütunları ekler.
-- İndeksleri oluşturur.
-- Veri yapısını günceller.
-- Eski şemadan yeni şemaya kontrollü geçiş sağlar.
+Kalıcı veri Turso üzerinde tutulur. Backend modülleri doğrudan bağlantı ayrıntılarına bağımlı olmamalı; `env.DB` üzerinden ortak libSQL/D1 benzeri `prepare().bind().first()/all()/run()` arayüzünü kullanmalıdır.
 
-Migration dosyalarının sırası ve geçmişi korunmalıdır.
-
-### 6.3. Test ve canlı veritabanı ayrımı
-
-Test ortamı kendi Turso veritabanını kullanır.
-
-Test bağlantısı için:
+Test ortamı için Vercel environment variable'ları:
 
 - `TEST_TURSO_DATABASE_URL`
 - `TEST_TURSO_AUTH_TOKEN`
 
-Bu değişkenler yalnızca test backend ortamında tanımlanmalıdır.
+Canlı ortamın değişken adları ve değerleri ayrı tutulur. Test isteği yanlışlıkla canlı veritabanına bağlanmamalıdır. DB adaptörü değiştirilecekse hem Node/Vercel hem Worker uyumlu adaptörleri ve transaction/batch davranışını inceleyin.
 
-Canlı veritabanı bilgileri test koduna veya herkese açık dosyalara eklenmemelidir.
+### 10.2. Veri katmanları
 
----
+DB erişim fonksiyonları `db.js` içindedir. Temel veri katmanları:
 
-# 7. Film veri kaynakları
+- Film profili: film kimliği ve ortak temel metadata.
+- Film alanları: alan bazlı değer, kaynak, güncelleme zamanı ve geçerlilik bilgisi.
+- Filtre verdict/cache: filtre imzasına göre film eşleşme kararı.
+- LLM telemetrisi ve RPM sayaçları.
+- Başarısız/soğutmaya alınmış API anahtarları.
+- FilmMap / MetaTake gibi kaynak cache'leri.
+- Görsel profiller ve saklanan görsel örnekleri.
+- Kullanıcı, oturum, izin, listeler, puanlar ve oylar.
+- Admin görev kuyruğu, CSV içe aktarma işleri ve yönetim denetim kayıtları.
 
-Kestik'in film keşif sistemi farklı veri kaynaklarını kullanarak film bilgilerini toplar ve birleştirir.
+Alan bazlı saklama, bütün film profilinin tek TTL ile silinmesi şeklinde düşünülmemelidir. Örneğin watch-provider gibi sık değişen alanlar daha kısa TTL'ye sahip olabilir. Kaynak tazeliği `fields.config.js` tanımlarından okunur.
 
-## 7.1. TMDB
+### 10.3. Migration kuralları
 
-TMDB, film keşif sisteminin temel film katalog kaynaklarından biridir.
+`migrations/` içindeki dosyalar sıralı ve kalıcı şema geçmişidir.
 
-Kullanıldığı temel bilgiler:
+- Uygulanmış migration dosyasını geriye dönük değiştirmeyin.
+- Yeni şema değişikliğini yeni numaralı migration dosyasıyla ekleyin.
+- Test veritabanında migration öncesi/sonrası şema ve veri bütünlüğünü doğrulayın.
+- Büyük veri dönüşümlerini, indeksleri, unique constraint'leri ve tekrar çalıştırılabilirliği ayrıca kontrol edin.
+- `scripts/turso-migrate.mjs` ve ilgili GitHub Actions workflow'unu kullanın.
+- D1 için kalmış eski migration/workflow dosyalarını Turso migration süreciyle karıştırmayın; aktif DB Turso'dur.
 
-- Film adı.
-- Orijinal film adı.
-- Türkçe film adı.
-- Film özeti.
-- Yayın yılı.
-- Poster.
-- Türler.
-- Ülke bilgileri.
-- Orijinal dil.
-- Konuşulan diller.
-- Kullanıcı puanı.
-- Oy sayısı.
-- Film kimliği.
+**Sürüm numaraları birbirinden farklıdır:** Migration dosya numarası, `fields.config.js` içindeki `SCHEMA_VERSION` ve `taxonomy.config.js` içindeki `TAXONOMY_VERSION` aynı sürüm sistemi değildir. `SCHEMA_VERSION` filtre verdict imzasının/semantik alan tanımının cache geçerliliğinde kullanılır; DB migration numarası yerine geçmez. Taksonomi değişiklikleri ayrıca taksonomi sürümüyle yönetilir.
 
-TMDB verileri, film arama ve filtreleme işlemlerinin temelini oluşturur.
+## 11. Kullanıcı, liste ve puanlama modeli
 
-### Film tarama mantığı
+`users.js` kullanıcıya ait film işlemlerini yürütür. Normal film listesi tipleri:
 
-Sistemin amaçlanan tarama davranışı:
+- `watched`: İzlenen.
+- `want`: İzlenmek istenen.
+- `wont`: İzlenmeyecek.
 
-1. TMDB'den aday filmler alınır.
-2. Adaylar puan sırasına göre değerlendirilir.
-3. Filtrelere uyan filmler seçilir.
-4. İlk 10 eşleşme kullanıcıya gösterilir.
-5. Kullanıcı sonraki sonuçları istediğinde bir sonraki 10 film getirilir.
+Kullanıcı puanlaması normal listelerden ayrı tutulabilir. `rating_only` davranışı, bir filme puan verilmesinin filmi otomatik olarak `watched`, `want` veya `wont` listesine eklemek zorunda olmamasını sağlar. Liste ekleme/silme ve puan güncelleme yollarında bu ayrımı koruyun.
 
-Bu yaklaşım, yalnızca ilk sayfadaki filmleri göstermek yerine daha geniş bir aday kümesini taramayı hedefler.
+CSV içe aktarma işlemleri kullanıcı listesi tiplerini doğrular. Büyük içe aktarmalarda resumable/chunk tabanlı import uç noktaları vardır; `csv-import/start`, `chunk`, `status`, `stop` ve `cancel` akışları birlikte çalışır. CSV import davranışını değiştirirken tek seferlik import ve parçalı import yollarını ayrı ayrı test edin.
 
-## 7.2. OMDb
+Kullanıcı puanı istatistikleri için kısa süreli cache kullanılır ve puan/listeler değiştiğinde ilgili cache anahtarları geçersiz kılınmalıdır.
 
-OMDb, film bilgilerinin zenginleştirilmesi için kullanılan ek veri kaynağıdır.
+## 12. Güvenlik, CORS ve secret yönetimi
 
-Uygun kayıtlar bulunduğunda:
+### 12.1. Secret ilkesi
 
-- IMDb puanı.
-- IMDb kimliği.
-- Ek film bilgileri.
-- Kaynakta bulunan diğer metadata alanları
+Aşağıdaki anahtarlar yalnızca ilgili backend ortamının Vercel/Cloudflare secret veya environment variable alanlarında tutulmalıdır:
 
-alınabilir.
+- `TMDB_API_KEY` ve ek TMDB anahtarları.
+- `OMDB_API_KEY` ve ek OMDb anahtarları.
+- `TAVILY_API_KEY` ve ek Tavily anahtarları.
+- `GEMINI_API_KEY*`, `GROQ_API_KEY_*`.
+- `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` ve test karşılıkları.
+- `CRAWLORA_API_KEY`.
+- `OPENSUBTITLES_API_KEY`, kullanıcı adı ve parola.
+- `SUBSOURCE_API_KEY`, `SUBDL_API_KEY`.
+- `ADMIN_TOKEN`, `ADMIN_SETUP_KEY`, `TURNSTILE_SECRET_KEY`.
+- `TASK_RUNNER_SECRET`, `VERCEL_TASK_RUNNER_URL`.
+- Gereken dış servis erişim tokenları (ör. `HF_TOKEN`).
 
-TMDB ve OMDb kayıtları gerektiğinde eşleştirilerek film bilgilerinin kapsamı artırılır.
+Bu liste kodda kullanılan değişken adlarını tanımlar; bütün servislerin her ortamda zorunlu olduğu anlamına gelmez. Hangi anahtarın hangi endpoint için gerektiğini ilgili modülün `env.*` erişimlerinden doğrulayın.
 
-## 7.3. Tavily
+**Yasak:** Gerçek anahtarları README'ye, issue/PR açıklamasına, frontend JavaScript'e, HTML'e, commit'e veya hata loguna yazmayın. `/health` gibi teşhis yanıtları yalnızca anahtarın var/yok durumunu göstermeli, değerini göstermemelidir.
 
-Tavily, web araştırması ve harici bilgi bulma işlemlerini destekler.
+### 12.2. CORS ve cookie
 
-Özellikle standart film kataloglarında bulunmayan bilgilerin araştırılmasında kullanılabilir.
+`cors.js` izin verilen origin listesini merkezi olarak uygular. Cookie tabanlı oturumda `Access-Control-Allow-Origin: *` kullanılamaz; origin açıkça allowlist içinde olmalı ve credential başlığı buna göre verilmelidir.
 
-Örneğin:
+Frontend origin'i değişirse:
 
-- Filmin çekim yeri.
-- Hikâyenin dayandığı eser.
-- Uyarlama bilgisi.
-- Yazar veya kaynak eser.
-- Ek bağlamsal bilgiler.
+1. Backend `cors.js` allowlist'ini güncelleyin.
+2. Vercel thumbnail handler'ının ayrı CORS allowlist'ini de kontrol edin.
+3. Cookie `SameSite`, `Secure`, `HttpOnly`, credentials ve frontend `fetch(..., { credentials: ... })` davranışını test edin.
+4. Yeni origin'i test ve canlı listelerine yanlışlıkla karıştırmayın.
 
-Araştırma sonuçları doğrulanmadan kesin bilgi olarak kabul edilmemelidir.
+### 12.3. Girdi sınırları
 
----
+Body boyutu, metin uzunluğu, CSV boyutu, sayfa boyutu, resim host allowlist'i, yönlendirme sayısı ve kullanıcı başına rate limit kontrolleri güvenlik ve kaynak tüketimi sınırlarıdır. Bunları yalnızca frontend'de uygulamak yeterli değildir; backend kontrolü de bulunmalıdır.
 
-# 8. Film filtreleme sistemi
+## 13. Yapılandırma: ayar, algoritma ve taksonomi ayrımı
 
-Kestik'in önemli özelliklerinden biri, birden fazla filtreyi aynı anda kullanabilmesidir.
+Projede yapılandırılabilir değerler farklı modüllerde tanımlanmıştır. Henüz bütün sabitlerin tek bir `settings.js`/`options.js` merkezine bağlandığını varsaymayın. Kaynak kodunda gerçek kullanım noktasını arayın.
 
-Filtreleme işlemleri mümkün olduğunca mevcut veri ve deterministik kurallarla yapılır. Her filtre için yapay zekâ çağrısı yapmak zorunlu değildir.
+Ayarları üç sınıfta değerlendirin:
 
-### 8.1. Temel filtreler
+1. **Operasyonel ayarlar:** timeout, retry, batch, concurrency, cache TTL, rate limit, byte/token sınırı, sayfalama ve kilit süresi. Bunlar merkezi yapılandırmaya adaydır.
+2. **Ürün/UI seçenekleri:** HTML input sınırları, select seçenekleri, varsayılan filtreler, sayfa boyutu, görünür öğe sayısı ve arayüz zamanlamaları. Frontend yapılandırmasına adaydır; backend doğrulaması yine gereklidir.
+3. **İş mantığı/taksonomi/veri sözlüğü:** film alanlarının anlamı, slug listeleri, tür/trope/theme katalogları, izin adları, migration numaraları, DB tablo/sütun adları ve algoritmanın matematiksel kuralları. Bunları kullanıcı ayarı gibi dışarı taşımayın.
 
-- Film yılı.
-- TMDB puanı.
-- Oy sayısı.
-- Tür.
-- Ülke.
-- Orijinal dil.
-- Konuşulan diller.
+Bir sabiti merkezi ayara taşımadan önce tüm kullanım yerlerini arayın. Tek bir değer birden fazla modülde kopyalanmışsa hepsinin aynı yapılandırmayı okuduğunu doğrulayın. Ayar taşınırken varsayılan davranış değişmemelidir.
 
-### 8.2. Üç durumlu filtre mantığı
+## 14. Geliştirme ve doğrulama akışı
 
-Bazı filtreler üç farklı durumda çalışabilir:
+### 14.1. Kod değişikliği öncesi
 
-1. Nötr: Filtre uygulanmaz.
-2. Dahil et: Seçilen değer eşleşmelidir.
-3. Hariç tut: Seçilen değer eşleşmemelidir.
+1. Backend ve frontend depolarının `main` dalındaki güncel dosyalarını ayrı ayrı inceleyin.
+2. İlgili endpoint'in frontend çağrısını, backend route yönlendirmesini ve handler'ını birlikte takip edin.
+3. Alan/filtre değişikliğinde `fields.config.js`, `filters.js`, `research.js`, `config.js` ve taksonomi dosyalarını birlikte kontrol edin.
+4. UI değişikliğinde HTML kontrolü, JS değer toplama, API payload'ı ve kart render zincirini kontrol edin.
+5. DB değişikliğinde mevcut migration geçmişini ve ilgili sorguları inceleyin.
+6. Test ve canlı URL/secret/DB değerlerinin karışmadığını doğrulayın.
 
-Bu yöntem, karmaşık film aramalarında daha fazla kontrol sağlar.
+### 14.2. Backend kontrolleri
 
-### 8.3. Çakışan filtreler
+Backend deposunda Node.js 22+ kullanın:
 
-Bir film aynı anda dahil etme ve hariç tutma kurallarına takılabilir.
+```bash
+npm install
+node --check index.js
+node --check api/worker.js
+node --check research.js
+node --check sources.js
+node --check llm.js
+```
 
-Bu durumun nasıl ele alınacağı sistemin çakışma politikasına bağlıdır.
+Değişiklikten etkilenen bütün `.js` / `.mjs` dosyalarında syntax kontrolü yapın. `package.json` ve `vercel.json` JSON olarak parse edilebilir olmalıdır. GitHub Actions içindeki backend validation/CI workflow'ları da kontrol edin.
 
-Amaç, kullanıcının açıkça belirlediği filtrelerin beklenmedik biçimde birbirini geçersiz kılmasını önlemektir.
+### 14.3. Frontend kontrolleri
 
-### 8.4. Yapay zekâsız çalışma
+Frontend statik olduğu için HTML/CSS/JS dosyaları tarayıcıda çalışır. Değişiklikten sonra:
 
-Sistemde AI kullanımını devre dışı bırakan bir çalışma yaklaşımı bulunur.
+- Script yükleme sırasını koruyun.
+- Tarayıcı Console'da `ReferenceError`, `SyntaxError` ve yüklenmeyen dosya hatalarını kontrol edin.
+- Network panelinde API base URL'sinin test backend olduğunu doğrulayın.
+- Cookie ile giriş, CORS ve credential davranışını test edin.
+- Mobil genişlikte filtre paneli, multi-select, kart ve modal davranışını kontrol edin.
+- `index.html` CSP değişirse inline script hash'lerini ve gerekli kaynak hostlarını yeniden değerlendirin.
 
-AI kapalıyken:
+### 14.4. API test sırası
 
-- Temel katalog verileri kullanılabilir.
-- Mevcut metadata üzerinden filtreleme yapılabilir.
-- Türkçe ve İngilizce anahtar kelime eşleştirmeleri kullanılabilir.
-- Gemini ve Groq çağrıları gerektiren analizler yapılmaz.
+En azından aşağıdaki akışlar test edilmelidir:
 
-Böylece temel film keşfi, yapay zekâ servislerine bağımlı olmadan çalışabilir.
+1. `/health` ve Vercel route check.
+2. Oturum açma, `/auth/me`, çıkış ve cookie davranışı.
+3. TMDB arama ve film detayları.
+4. Normal filtreler, dahil/hariç ve çakışma davranışı.
+5. AI açık ve AI kapalı arama.
+6. Web araştırması açık/kapalı akış.
+7. Sonraki sonuçlar ve SSE progress/error/done olayları.
+8. Film listesi ekleme/silme, rating-only ve kullanıcı puanı.
+9. CSV içe aktarma (küçük ve parçalı büyük dosya).
+10. Görsel toplama, thumbnail byte doğrulaması ve görsel analiz (ayrı ayrı).
+11. Yönetici yetkileri, özel izinler, rate limit ve görev kuyruğu.
+12. Turso migration/şema ve test DB ayrımı.
 
----
+## 15. Dağıtım ve ortam değişkenleri
 
-# 9. Yapay zekâ altyapısı
+### 15.1. Backend
 
-Kestik, yapay zekâyı bütün işlemlerin merkezine yerleştirmek yerine ihtiyaç duyulan alanlarda kullanmayı hedefler.
+Test backend Vercel projesi `film-proxy-test` üzerinden çalışır. `vercel.json` `api/worker.js` dosyasını Node.js function olarak tanımlar ve istek yollarını bu fonksiyona yönlendirir. Node runtime sürümü `package.json` içindeki `engines` ile uyumlu tutulmalıdır.
 
-Bu yaklaşım hem maliyet kontrolü hem de servis güvenilirliği açısından önemlidir.
+Backend değişikliklerinin Vercel'e ulaşması için GitHub bağlantısı ve ilgili Vercel proje/branch ayarları kontrol edilmelidir. Bir commit'in GitHub'a gitmesi, yanlış Vercel projesine veya yanlış branch'e deploy edilmediğini tek başına kanıtlamaz.
 
-## 9.1. Gemini – Birincil model
+### 15.2. Frontend
 
-Gemini, sistemdeki birincil yapay zekâ sağlayıcısıdır.
+Frontend'in kaynak deposu `vefaeser.github.io`'dur. HTML, CSS ve JS değişiklikleri bu depoda yapılır. Frontend'deki API adresi test backend'i göstermelidir; canlıya geçişte API URL ve CORS origin listeleri birlikte değiştirilmelidir.
 
-Kullanım alanları:
+### 15.3. Cloudflare Cron
 
-- Film hikâyesi analizi.
-- Anlamsal filtreleme.
-- Film bilgilerini sınıflandırma.
-- Görsel içerik analizi.
-- Kaynaklardan elde edilen bilgilerin yorumlanması.
-- Eksik metadata alanlarının araştırılmasına yardımcı olma.
+Cron yalnızca zamanlanmış görev tetikleme içindir. `VERCEL_TASK_RUNNER_URL` test Vercel backend'indeki `/internal/run-admin-tasks` yolunu göstermeli, `TASK_RUNNER_SECRET` Vercel ve Cron tarafında aynı secret olmalıdır. Bu değerler loglarda açıkça yazdırılmamalıdır.
 
-AI işlemleri yalnızca gerekli alanlarda çalıştırılmalıdır.
+## 16. Hata ayıklama rehberi
 
-## 9.2. Groq – Yedek model sağlayıcısı
-
-Gemini servisinde hata, kapasite sorunu veya erişim problemi oluştuğunda uygun işlemlerde Groq kullanılabilir.
-
-Amaç, tek bir model sağlayıcısına bağımlılığı azaltmaktır.
-
-Yedek modele geçiş, ilgili işlemin desteklediği model ve çıktı formatıyla uyumlu olmalıdır.
-
-## 9.3. Model seçimi ve maliyet kontrolü
-
-Sistemde model seçimi, yedek model sıralaması ve kullanım sınırları yapılandırılabilir.
-
-Önemli kontrol noktaları:
-
-- Model sürümü.
-- İstek başına film sayısı.
-- Maksimum çıktı uzunluğu.
-- İstek zaman aşımı.
-- Token sınırları.
-- Servis hata yönetimi.
-- Tekrarlanan analizlerin önlenmesi.
-
-## 9.4. AI sonuçlarının önbelleğe alınması
-
-Aynı film için aynı analizin tekrar tekrar yapılması gereksiz maliyet oluşturur.
-
-Bu nedenle AI analiz sonuçlarının veritabanında önbelleğe alınması hedeflenir.
-
-Önbellek kayıtlarında şu bilgiler önemlidir:
-
-- Film kimliği.
-- Analiz türü.
-- Model adı ve sürümü.
-- Analiz sonucu.
-- Veri kaynağı.
-- Oluşturulma zamanı.
-- Geçerlilik süresi.
-
-Model veya analiz mantığı değiştiğinde eski sonuçların yeniden kullanılmaması için sürüm bilgisi önemlidir.
-
----
-
-# 10. Görsel toplama ve analiz sistemi
-
-Kestik'in görsel altyapısı, film posterlerinden daha kapsamlı bir görsel araştırma ve analiz iş akışını destekler.
-
-Bu bölüm iki ana aşamaya ayrılır:
-
-1. Görsellerin bulunması ve toplanması.
-2. Görsellerin yapay zekâ ile analiz edilmesi.
-
-## 10.1. Crawlora – Görsel toplama
-
-Crawlora, görsel kaynaklarının araştırılması ve galeriye alınması sürecini destekler.
-
-Görseller ilgili filmle ilişkilendirilir ve backend tarafından işlenir.
-
-Toplama sırasında dikkat edilmesi gerekenler:
-
-- Görselin hangi filme ait olduğu.
-- Kaynak adresi.
-- Yinelenen görseller.
-- Görsel formatı.
-- Dosya boyutu.
-- Görselin kullanılabilirliği.
-- Kaynak ve analiz kayıtlarının birbirinden ayrılması.
-
-### Görsel boyutu
-
-Görsellerin gereksiz yere yüksek boyutlarda saklanması ve taşınması önlenmelidir.
-
-Proje için belirlenen hedef, galeri görsellerinin sıkıştırılarak yaklaşık 20 KB üst sınırına uygun hale getirilmesidir.
-
-Bu sınır, yalnızca dosya boyutu kontrol edilerek değil, gerçek sıkıştırılmış çıktı üzerinden doğrulanmalıdır.
-
-## 10.2. Görsel analiz
-
-`visual-analysis.js`, görsel analiz işlemlerinin backend tarafındaki modülüdür.
-
-Görsel analizde Gemini gibi çok modlu modeller kullanılabilir.
-
-Analiz süreci genel olarak:
-
-1. Görselin ilgili filmle ilişkisi belirlenir.
-2. Görsel analiz için uygun biçime getirilir.
-3. Yapay zekâ servisine gönderilir.
-4. Modelin ürettiği analiz sonucu alınır.
-5. Sonuç doğrulanır ve yapılandırılır.
-6. İlgili film ve görselle ilişkilendirilir.
-7. Gerekliyse Turso veritabanına kaydedilir.
-8. Kullanıcı arayüzünde görüntülenir.
-
-Görselin galeriye eklenmiş olması, AI analizinin tamamlandığı veya analiz sonucunun veritabanına kaydedildiği anlamına gelmez. Bu işlemler ayrı ayrı doğrulanmalıdır.
-
----
-
-# 11. Kullanıcı sistemi
-
-Kullanıcı işlemleri backend modülleri üzerinden yönetilir.
-
-Önemli modüller:
-
-- `auth.js`: Kimlik doğrulama.
-- `users.js`: Kullanıcı verileri ve film listeleri.
-- `social.js`: Sosyal özellikler.
-
-### 11.1. Film listeleri
-
-Kullanıcıların filmleri farklı listelere ekleyebilmesi amaçlanır:
-
-- İzlenen filmler.
-- İzlenmek istenen filmler.
-- İzlenmeyecek filmler.
-
-### 11.2. Kullanıcı puanlamaları
-
-Kullanıcıların verdiği film puanları, normal film listelerinden ayrı bir mantıkla ele alınabilir.
-
-Bir filmin kullanıcı tarafından puanlanmış olması, mutlaka izlenen veya izlenmek istenen listesine eklenmesi gerektiği anlamına gelmez.
-
-Bu ayrım, liste verileri ile puanlama verilerinin birbirine karışmasını önler.
-
----
-
-# 12. Backend modülleri ve sorumlulukları
-
-Backend'in modüler yapısı, sistemin farklı işlevlerini birbirinden ayırır.
-
-| Modül | Sorumluluk |
+| Belirti | İlk kontrol edilecek yerler |
 |---|---|
-| `index.js` | Ana backend giriş ve yönlendirme |
-| `worker-core.js` | Ortak çalışma mantığı |
-| `api/worker.js` | Vercel fonksiyon giriş noktası |
-| `admin.js` | Yönetici API işlemleri |
-| `admin-task-queue.js` | Yönetici görev kuyruğu |
-| `users.js` | Kullanıcı ve film listesi işlemleri |
-| `auth.js` | Kimlik doğrulama |
-| `social.js` | Sosyal özellikler |
-| `db.js` | Veritabanı erişim katmanı |
-| `turso-adapter.js` | Turso adaptörü |
-| `config.js` | Yapılandırma |
-| `cors.js` | CORS işlemleri |
-| `research.js` | Film ve web araştırmaları |
-| `filters.js` | Film filtreleme |
-| `llm.js` | Yapay zekâ model iletişimi |
-| `sources.js` | Harici veri kaynakları |
-| `enrich.js` | Film metadata zenginleştirme |
-| `crawlora-images.js` | Görsel toplama |
-| `visual-analysis.js` | Görsel analiz |
-| `pagination.js` | Sayfalama |
-| `fields.config.js` | Alan yapılandırmaları |
-| `taxonomy.*.js` | Tür, dil, ülke ve benzeri sınıflandırmalar |
+| Frontend API isteği CORS hatası veriyor | `cors.js`, `api/worker.js` thumbnail CORS listesi, gerçek `Origin`, cookie credentials ve frontend API_BASE. |
+| `/health` çalışıyor ama DB isteyen endpoint 503 veriyor | Vercel test Turso URL/token env değerleri, adapter kurulumu, DB erişim logları. |
+| Arama başlıyor ama ilerleme gelmiyor | `/research` SSE yanıtı, heartbeat, `app-defs.js` stream parser, `app-2.js` event handler. |
+| Film kartı kaynak bilgisi eksik | `fields.config.js` alan kaynağı/TTL, `research.js` alan üretimi, `enrich.js` kaynak zenginleştirme ve `app-render.js` kaynak gösterimi. |
+| LLM çağrısı yapılmıyor | `useAI`, alan gereksinimi, cache/verdict durumu, model zinciri, dead-key kaydı, RPM/TPM ve deadline. |
+| LLM yanıtı parse edilemiyor | Prompt JSON şeması, model çıktı sınırı, JSON çıkarımı/normalizasyonu ve beklenen field slug'ları. |
+| Görsel galeride var ama analiz yok | Görsel toplama (`/images`) ile analiz (`/visual/analyze`) aşamalarını ayrı test edin; visual profile status ve DB kaydını kontrol edin. |
+| Thumbnail 20 KiB altında değil | `api/worker.js` gerçek WebP çıktı boyutu, kalite/genişlik denemeleri, kaynak formatı ve host izin listesi. Orijinal görsel fallback'i eklemeyin. |
+| Kullanıcı puanı listeyi etkiliyor | `users.js` normal listeler ile `rating_only` ayrımı, membership/count sorguları ve cache invalidation. |
+| Zamanlanmış admin işleri ilerlemiyor | Cloudflare Cron tetikleme, `VERCEL_TASK_RUNNER_URL`, iki taraftaki `TASK_RUNNER_SECRET`, Vercel `/internal/run-admin-tasks` logları ve Turso görev kuyruğu. |
 
-Bu ayrım, tek bir dosyanın bütün sistemin sorumluluğunu üstlenmesini engeller.
+## 17. Kod değişikliği yapacaklar için kritik kurallar
 
----
+- Önce mevcut kodu okuyun; eski README açıklamasını veya eski patch notlarını gerçek uygulama davranışı kabul etmeyin.
+- Backend ve frontend ayrı depolardır. Aynı alanın iki taraftaki karşılığını birlikte güncelleyin.
+- `index.js` route yönlendirmesi ile modül handler'ı birbirinden ayrı sorumluluklardır.
+- `worker-core.js` re-export dosyasıdır; iş mantığını oraya kopyalamayın.
+- `fields.config.js` ile `taxonomy.config.js` aynı işlevi görmez.
+- `SCHEMA_VERSION`, `TAXONOMY_VERSION` ve migration numarası birbirinin yerine kullanılamaz.
+- Kaynak değeri, kaynak adı, confidence, updated_at ve TTL alanlarının tutarlılığını bozmayın.
+- TMDB orijinal dilini OMDb veya başka kaynakla koşulsuz ezmeyin.
+- Metin analiz alanlarıyla görsel analiz alanlarını birbirine karıştırmayın.
+- Normal kullanıcı listeleriyle `rating_only` puan kayıtlarını karıştırmayın.
+- Filtre UI'sında seçeneği gizlemek backend güvenlik/filtre doğrulaması yerine geçmez.
+- SSE event formatını değiştirirken frontend parser'ını da güncelleyin.
+- Test kodunda canlı secret veya canlı Turso kullanmayın.
+- Uygulanmış migration dosyasını değiştirmeyin; yeni migration ekleyin.
+- Sabitleri merkezi ayara taşırken tüm kullanım yerlerini arayın ve varsayılan davranışı koruyun.
+- API anahtarlarını, tokenları, kullanıcı verilerini veya parola/oturum bilgilerini loglamayın.
 
-# 13. Bir film aramasının baştan sona çalışma şekli
+## 18. Kaynak doğruluğu ve belgenin bakımı
 
-Örnek olarak kullanıcı şu filtrelerle arama yaptığında:
+Bu README, backend deposundaki `api/worker.js`, `index.js`, `worker-core.js`, `vercel.json`, `package.json`, araştırma/kaynak/LLM/DB/kullanıcı modülleri ile ayrı frontend deposundaki `index.html` ve JavaScript dosyalarının birlikte okunmasına göre hazırlanmıştır.
 
-- 2000–2025 arası.
-- Belirli TMDB puanının üzerinde.
-- Seçilen türler dahil.
-- Belirli ülkeler hariç.
-- Belirli bir dilde.
+Kod değiştiğinde README'deki şu bölümleri aynı PR/commit içinde gözden geçirin:
 
-Sistem şu sırayla çalışır:
+- Yeni/değişen API route'ları: Bölüm 4.
+- Modül veya dosya ekleme/silme: Bölüm 3.
+- Arama ve filtre davranışı: Bölüm 5–6.
+- Yeni veri kaynağı/model/görsel sağlayıcısı: Bölüm 7–9.
+- DB tablo veya migration değişikliği: Bölüm 10–11.
+- Secret/CORS/auth değişikliği: Bölüm 12.
+- Deployment, Cron veya ortam değişikliği: Bölüm 15.
 
-**1. Kullanıcı arayüzü**
-
-Hugging Face üzerindeki arayüz kullanıcının filtrelerini toplar.
-
-**2. API isteği**
-
-Filtreler backend'e gönderilir.
-
-**3. Backend**
-
-İstek doğrulanır ve ilgili film araştırma modülüne aktarılır.
-
-**4. TMDB**
-
-Uygun film adayları alınır.
-
-**5. Filtreleme**
-
-Temel metadata kullanılarak aday filmler değerlendirilir.
-
-**6. Ek veri kaynakları**
-
-Gerekli durumlarda OMDb ve Tavily gibi kaynaklardan ek bilgiler alınır.
-
-**7. Yapay zekâ**
-
-Yalnızca AI gerektiren alanlar için Gemini veya uygun yedek model kullanılır.
-
-**8. Sonuçların hazırlanması**
-
-Filmler sıralanır, filtrelenir ve sayfalama mantığına göre hazırlanır.
-
-**9. Frontend**
-
-Sonuçlar Hugging Face arayüzüne gönderilir ve kullanıcıya gösterilir.
-
-**10. Önbellek ve kayıt**
-
-Saklanması gereken veriler Turso üzerinde tutulur. Tekrarlanan işlemler için uygun önbellek mekanizmaları kullanılabilir.
-
----
-
-# 14. Güvenlik ve gizli anahtar yönetimi
-
-Kestik'in temel güvenlik ilkesi, gizli anahtarların istemci tarafında bulunmamasıdır.
-
-Gizli bilgiler:
-
-- TMDB API anahtarı.
-- OMDb API anahtarı.
-- Gemini API anahtarları.
-- Groq API anahtarları.
-- Tavily API anahtarı.
-- Turso veritabanı URL ve token bilgileri.
-- Yönetici erişim bilgileri.
-
-Bu bilgiler ilgili sunucu ortamının secret veya environment variable alanlarında tutulmalıdır.
-
-### Güvenlik kuralları
-
-1. API anahtarları GitHub'a yazılmaz.
-2. API anahtarları frontend JavaScript dosyalarına eklenmez.
-3. Test ve canlı ortamların secret değerleri ayrılır.
-4. Veritabanı erişimi sunucu tarafında gerçekleştirilir.
-5. Hata kayıtlarında token ve anahtarlar gösterilmez.
-6. Test işlemleri canlı veritabanına yönlendirilmez.
-7. Her servis yalnızca ihtiyaç duyduğu erişim bilgilerini kullanır.
-
----
-
-# 15. Test ve geliştirme süreci
-
-Kestik'in geliştirilmesinde test ortamı ile canlı ortamın ayrılması esastır.
-
-Test ortamındaki temel bileşenler:
-
-| Bileşen | Test adresi |
-|---|---|
-| GitHub | https://github.com/VefaEser/film-proxy-test |
-| Hugging Face | https://vefaeser-kestiktest.static.hf.space/index.html |
-| Vercel | https://film-proxy-test.vercel.app |
-| Cloudflare Worker | https://film-api-proxy.stavaft.workers.dev |
-
-Test süreci:
-
-1. Değişiklikler test deposunda hazırlanır.
-2. Kod ve bağımlılıklar kontrol edilir.
-3. Test backend ortamında çalıştırılır.
-4. API istekleri doğrulanır.
-5. Test veritabanı işlemleri kontrol edilir.
-6. Harici servis bağlantıları sınanır.
-7. Görsel toplama ve analiz ayrı ayrı test edilir.
-8. Hata kayıtları incelenir.
-9. Başarılı değişiklikler canlı sisteme aktarılmak üzere değerlendirilir.
-
-Bir testin başarılı olması, sistemin bütün özelliklerinin doğrulandığı anlamına gelmez. Her bileşen kendi işlevine göre test edilmelidir.
-
----
-
-# 16. Sistemin temel tasarım ilkeleri
-
-Kestik'in mimarisi aşağıdaki ilkeler üzerine kuruludur:
-
-**Modülerlik:** Her işlev kendi sorumluluğuna sahip olmalıdır.
-
-**Bağımsızlık:** Frontend, backend, veritabanı ve harici servisler birbirinden ayrılmalıdır.
-
-**Güvenlik:** Gizli bilgiler yalnızca sunucu tarafında tutulmalıdır.
-
-**Verimlilik:** Mümkün olan işlemler yapay zekâ kullanmadan mevcut verilerle gerçekleştirilmelidir.
-
-**Önbellekleme:** Tekrarlanan pahalı araştırma ve analiz işlemleri gereksiz yere yeniden yapılmamalıdır.
-
-**Yedeklilik:** Yapay zekâ servislerinde uygun yedek sağlayıcı kullanılabilmelidir.
-
-**Doğrulanabilirlik:** Her önemli işlem test edilebilir ve hata kayıtlarıyla izlenebilir olmalıdır.
-
-**Ortam ayrımı:** Test ve canlı sistemlerin kaynak kodları, secret değerleri ve veritabanları birbirine karıştırılmamalıdır.
-
----
-
-# 17. Sonuç
-
-Kestik, yalnızca TMDB üzerinden film arayan basit bir web uygulaması değildir.
-
-Hugging Face üzerinde çalışan kullanıcı arayüzü, GitHub üzerinde tutulan modüler backend kaynak kodu, Vercel üzerinde çalışan Node.js fonksiyonları, Cloudflare entegrasyonları, Turso veritabanı, farklı film veri kaynakları, yapay zekâ modelleri ve görsel analiz altyapısını bir araya getiren çok bileşenli bir sistemdir.
-
-Bu mimarinin temel hedefi; film keşfini daha kapsamlı, filtrelemeyi daha esnek, film araştırmasını daha güçlü ve görsel analizini daha kullanışlı hale getirmektir.
-
-Sistemin sürdürülebilir biçimde geliştirilebilmesi için her bileşenin kendi sorumluluğunu koruması, test ve canlı ortamların ayrılması ve değişikliklerin doğrulanarak aktarılması gerekir.
+README mimari rehberdir; runtime config, migration, API sözleşmesi veya taksonomi dosyalarının yerine geçmez. Herhangi bir çelişkide önce ilgili branch'teki çalışan kaynak kodunu, Vercel yapılandırmasını ve migration geçmişini doğrulayın; belgeyi kodla aynı commit içinde güncelleyin.
