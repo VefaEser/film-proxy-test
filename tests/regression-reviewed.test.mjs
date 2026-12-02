@@ -1,1 +1,114 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { evaluateFilters, semanticSignature } from '../filters.js';
+import { findStaleFields } from '../db.js';
+import { enrichCustomStreaming } from '../enrich.js';
+import { fetchSubtitleDensity } from '../sources.js';
 
+const root = new URL('../', import.meta.url);
+
+test('yetişkin filtresi Var/Yok kesin ve nötr durum kısıtsız', () => {
+  assert.equal(evaluateFilters({ adult: true }, { adult: true }, null, null, null).match, true);
+  assert.equal(evaluateFilters({ adult: false }, { adult: true }, null, null, null).match, false);
+  assert.equal(evaluateFilters({ adult: false }, { adult: false }, null, null, null).match, true);
+  assert.equal(evaluateFilters({ adult: true }, { adult: false }, null, null, null).match, false);
+  assert.equal(evaluateFilters({ adult: true }, {}, null, null, null).match, true);
+});
+
+test('yetişkin false seçimi frontend hasFilters içinde aktif sayılır', async () => {
+  const source = await readFile(new URL('github-pages/app-2.js', root), 'utf8');
+  assert.match(source, /typeof v === "boolean"\) return k === "adult" \|\| v/);
+});
+
+test('TMDB aday havuzu adult true ile açılır; yerel filtre kesin ayrım yapar', async () => {
+  const defs = await readFile(new URL('github-pages/app-defs.js', root), 'utf8');
+  const app = await readFile(new URL('github-pages/app-2.js', root), 'utf8');
+  assert.match(defs, /params\.set\("include_adult", "true"\)/);
+  assert.match(app, /params\.set\("include_adult", "true"\)/);
+  assert.match(defs, /name="adult_filter" value="true" data-radio="1"/);
+  assert.match(defs, /name="adult_filter" value="false" data-radio="1"/);
+});
+
+test('v6 altyazı cache kaydı v7 için bir kez geçersiz; v7 kaydı taze', () => {
+  const now = Math.floor(Date.now() / 1000);
+  const profile = { dialogue_density_subtitle: 37 };
+  const oldRows = [{ field: 'dialogue_density_subtitle', source: 'subsource+subdl', fetched_at: now }];
+  const newRows = [{ field: 'dialogue_density_subtitle', source: 'subtitles-v7:subsource+subdl', fetched_at: now }];
+  assert.ok(findStaleFields(profile, oldRows, false).includes('dialogue_density_subtitle'));
+  assert.ok(!findStaleFields(profile, newRows, false).includes('dialogue_density_subtitle'));
+});
+
+test('özel talimat hash farklıysa semantik karar cache imzası da farklı', () => {
+  const filters = {};
+  assert.notEqual(
+    semanticSignature(filters, { instructionHash: 'first' }),
+    semanticSignature(filters, { instructionHash: 'second' })
+  );
+});
+
+test('özel talimat, semantik aşamayı tek başına ve stage2b ile birlikte tetikler', async () => {
+  const source = await readFile(new URL('research.js', root), 'utf8');
+  assert.match(source, /hasSemanticFilters\(filters\) \|\| hasUnresolvedKeywords \|\| !!aiInstruction/);
+  assert.match(source, /if \(useStage2b\) \{/);
+  assert.match(source, /if \(useStage1 && afterLocal\.length\) \{/);
+  assert.doesNotMatch(source, /else if \(useStage1 && afterLocal\.length\)/);
+  assert.match(source, /Kullanıcının özel talimatına göre değerlendir:/);
+});
+
+test('tek karakterlik özel platform adı hiçbir dış arama başlatmaz', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => { calls++; return new Response('{}'); };
+  try {
+    const result = await enrichCustomStreaming({}, { id: 1, title: 'Film' }, ['x'], true);
+    assert.deepEqual(result, []);
+    assert.equal(calls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('v7 altyazı yoğunluğu karakter/süre/10 formülünü üç kaynakta uygular', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('api.subsource.net/api/v1/search')) return new Response(JSON.stringify({ subtitles: [{ download_url: 'https://cdn.test/subsource.srt' }] }), { headers: { 'content-type': 'application/json' } });
+    if (u.includes('api.subdl.com/api/v1/subtitles')) return new Response(JSON.stringify({ subtitles: [{ url: 'https://cdn.test/subdl.srt' }] }), { headers: { 'content-type': 'application/json' } });
+    if (u.includes('api.opensubtitles.com/api/v1/subtitles')) return new Response(JSON.stringify({ data: [{ attributes: { download_count: 10, files: [{ file_id: 11 }] } }] }), { headers: { 'content-type': 'application/json' } });
+    if (u.includes('api.opensubtitles.com/api/v1/login')) return new Response(JSON.stringify({ token: 'test-token' }), { headers: { 'content-type': 'application/json' } });
+    if (u.includes('api.opensubtitles.com/api/v1/download')) return new Response(JSON.stringify({ link: 'https://cdn.test/opensubtitles.srt' }), { headers: { 'content-type': 'application/json' } });
+    if (u.includes('cdn.test/subsource')) return new Response('a'.repeat(1000), { headers: { 'content-type': 'text/plain' } });
+    if (u.includes('cdn.test/subdl')) return new Response('b'.repeat(2000), { headers: { 'content-type': 'text/plain' } });
+    if (u.includes('cdn.test/opensubtitles')) return new Response('c'.repeat(3000), { headers: { 'content-type': 'text/plain' } });
+    throw new Error(`Beklenmeyen test URL'si: ${u}`);
+  };
+  try {
+    const result = await fetchSubtitleDensity({
+      SUBSOURCE_API_KEY: 's', SUBDL_API_KEY: 'd', OPENSUBTITLES_API_KEY: 'o',
+      OPENSUBTITLES_USERNAME: 'u', OPENSUBTITLES_PASSWORD: 'p'
+    }, { id: 10, imdb_id: 'tt1234567', runtime: 100 });
+    assert.equal(result.sourceCount, 3);
+    assert.deepEqual(result.perSource.map(x => x.density), [1, 2, 3]);
+    assert.equal(result.density, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('altyazı hesaplamasına zenginleştirilmiş runtime ve IMDb kimliği aktarılır', async () => {
+  const source = await readFile(new URL('research.js', root), 'utf8');
+  assert.match(source, /runtime: Number\(p\.profile\.runtime\) > 0 \? p\.profile\.runtime/);
+  assert.match(source, /runtime: Number\(profile\.runtime\) > 0 \? profile\.runtime/);
+  assert.match(source, /p\.staleDeterministic\.includes\("dialogue_density_subtitle"\)/);
+});
+
+test('v6 ilişkili film birleştirme ve kart içi Daha fazla yükleme düzeltmeleri korunur', async () => {
+  const research = await readFile(new URL('research.js', root), 'utf8');
+  const render = await readFile(new URL('github-pages/app-render.js', root), 'utf8');
+  assert.match(research, /function mergeRelatedFilmLists\(/);
+  assert.match(research, /related_films_detail: mergeRelatedFilmLists\(/);
+  assert.match(render, /function relatedFilmEntries\(/);
+  assert.match(render, /card\?\.querySelector\("\.film-details"\)/);
+  assert.match(render, /DETAILS_FETCHED\.set\(card, \{ status: "error" \}\)/);
+});
