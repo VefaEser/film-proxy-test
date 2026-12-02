@@ -9,7 +9,7 @@ export async function enrichClassic(env, movie, staleFields, outerSignal) {
   const errors = [];
   if (movie.id) {
     try {
-      const detail = await tmdb(env, `/movie/${movie.id}`, { language: "tr-TR", append_to_response: "credits,images,keywords,external_ids" }, outerSignal);
+      const detail = await tmdb(env, `/movie/${movie.id}`, { language: "tr-TR", append_to_response: "credits,images,keywords,external_ids,recommendations,similar" }, outerSignal);
       const genres = Array.isArray(detail.genres) ? detail.genres : [];
       if (need.has("genres") && genres.length) { updates.genres = genres.map(g => g.name); covered.add("genres"); }
       if (need.has("genres_ids") && genres.length) { updates.genres_ids = genres.map(g => g.id); covered.add("genres_ids"); }
