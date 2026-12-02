@@ -2,9 +2,12 @@
 // Faz 3: omdb() in-memory cache (5dk TTL, max 100 entry) — OMDb kotasını 2x korur
 import { safeJSON, movieKey, yearOf, norm, getFilmmapCache, putFilmmapCache, getMetatakeExtendedCache, putMetatakeExtendedCache } from "./db.js";
 import { crawloraStillFrames, getCrawloraDiagnostics } from "./crawlora-images.js";
+import SETTINGS from "./settings.js";
+import { createTavilyManager } from "./tavily-manager.js";
 
 const TMDB_BASE = "https://api.themoviedb.org/3";
 const USER_AGENT = "FilmKesifMotoru/1.0 (https://github.com/VefaEser/film-proxy; contact:vefaeser@ornitonerenk.com)";
+const tavilyManager = createTavilyManager(SETTINGS.sources.tavily);
 
 const keyRot = {
   omdb:   { keys: [], current: 0, deadUntil: {}, dead401: 0 },
@@ -34,7 +37,11 @@ export function getKeyHealth() {
   return {
     omdb:   { total: keyRot.omdb.keys.length, dead: Object.keys(keyRot.omdb.deadUntil).filter(i => keyRot.omdb.deadUntil[i] > Date.now()).length, dead401: keyRot.omdb.dead401 },
     tmdb:   { total: keyRot.tmdb.keys.length, dead: Object.keys(keyRot.tmdb.deadUntil).filter(i => keyRot.tmdb.deadUntil[i] > Date.now()).length },
-    tavily: { total: keyRot.tavily.keys.length, dead: Object.keys(keyRot.tavily.deadUntil).filter(i => keyRot.tavily.deadUntil[i] > Date.now()).length }
+    tavily: {
+      total: keyRot.tavily.keys.length,
+      dead: tavilyManager.getStats().filter((item) => item.cooldownMsRemaining > 0).length,
+      keys: tavilyManager.getStats()
+    }
   };
 }
 
@@ -186,21 +193,43 @@ export async function omdbBest(env, movie, outerSignal) {
   throw lastErr || new Error("OMDb: arama yapılamadı");
 }
 
-export async function tavilySearch(env, query, outerSignal) {
+export async function tavilySearch(env, query, outerSignal, options = {}) {
   initKeys(env);
   if (!keyRot.tavily.keys.length) return { results: [] };
-  const picked = pickKey("tavily");
-  if (!picked) throw new Error("Tavily: tüm anahtarlar tükendi");
-  try {
-    const data = await fetchJSON("https://api.tavily.com/search", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ api_key: picked.key, query, search_depth: "basic", max_results: 5 })
-    }, "Tavily", 20000, outerSignal);
-    return data;
-  } catch (e) {
-    if (e.status === 401 || e.status === 429) markKeyDead("tavily", picked.index, e.status === 401 ? 3600000 : (e.retryAfterMs || 60000));
-    throw e;
+  return tavilyManager.search(env, query, {
+    signal: outerSignal,
+    ...options,
+    timeoutMs: options.timeoutMs || SETTINGS.sources.providerTimeoutMs.tavily,
+    maxResults: options.maxResults || SETTINGS.sources.queryLimits.tavilyMaxResults,
+  });
+}
+
+export async function tavilySearchMany(env, queries, outerSignal, options = {}) {
+  initKeys(env);
+  if (!keyRot.tavily.keys.length) {
+    return {
+      results: [],
+      queries: (Array.isArray(queries) ? queries : []).map((query) => ({
+        query, resultCount: 0, keyId: null, attempts: 0,
+        error: "Tavily API anahtarı tanımlı değil."
+      })),
+      failedQueries: (Array.isArray(queries) ? queries : []).map((query) => ({
+        query, error: "Tavily API anahtarı tanımlı değil.", code: "TAVILY_NO_KEYS"
+      })),
+    };
   }
+  return tavilyManager.searchMany(env, queries, {
+    signal: outerSignal,
+    retryEmptyResults: true,
+    ...options,
+    timeoutMs: options.timeoutMs || SETTINGS.sources.providerTimeoutMs.tavily,
+    maxResults: options.maxResults || SETTINGS.sources.queryLimits.tavilyMaxResults,
+  });
+}
+
+export function getTavilyHealth(env) {
+  initKeys(env || {});
+  return tavilyManager.getStats(env);
 }
 
 export async function filmmapLocations(env, movie, outerSignal) {
