@@ -1,3 +1,4 @@
+import SETTINGS from "./settings.js";
 
 // auth.js — Kayıt/giriş/şifre sıfırlama + güvenlik + permissions döndürme.
 // Faz 3: CORS temizlendi + askıya alınmış kullanıcı oturumu engellendi.
@@ -6,23 +7,19 @@
 // Faz 8: İzin listeli CORS + credential desteği + tüm auth yanıtlarına CORS.
 // Faz 9: Test ortamı için tek kullanımlık yönetici şifre kurulumu.
 
-const PBKDF2_ITER = 100000;
-const SESSION_TTL = 30 * 86400;
-const RECOVER_TTL = 900;
-const MAX_FAILED_ATTEMPTS = 15;
-const LOCK_DURATION_SEC = 900;
+const PBKDF2_ITER = SETTINGS.security.auth.pbkdf2Iterations;
+const SESSION_TTL = SETTINGS.security.auth.sessionTtlSeconds;
+const RECOVER_TTL = SETTINGS.security.auth.recoveryTokenTtlSeconds;
+const MAX_FAILED_ATTEMPTS = SETTINGS.security.auth.maxFailedLoginAttempts;
+const LOCK_DURATION_SEC = SETTINGS.security.auth.failedLoginLockSeconds;
 
 const CORS = {
-  "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type,Authorization"
+  "Access-Control-Allow-Methods": SETTINGS.cors.allowMethods.join(","),
+  "Access-Control-Allow-Headers": SETTINGS.cors.allowHeaders.join(",")
 };
 
-// Test ve Vercel alan adları açıkça izinlidir.
-const ALLOWED_ORIGINS = new Set([
-  // Test
-  "https://disfilm.github.io",
-  "https://film-proxy-test.vercel.app"
-]);
+// Test, canlı HF ve Vercel alan adları açıkça izinlidir.
+const ALLOWED_ORIGINS = new Set(SETTINGS.cors.allowedOrigins);
 
 function corsHeaders(request) {
   const origin = request?.headers.get("Origin") || "";
@@ -30,7 +27,7 @@ function corsHeaders(request) {
 
   if (ALLOWED_ORIGINS.has(origin)) {
     headers["Access-Control-Allow-Origin"] = origin;
-    headers["Access-Control-Allow-Credentials"] = "true";
+    if (SETTINGS.cors.credentials) headers["Access-Control-Allow-Credentials"] = "true";
     headers["Vary"] = "Origin";
   }
 

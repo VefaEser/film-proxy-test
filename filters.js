@@ -2,8 +2,9 @@
 // ✅ FAZ H: TRAIT_TR.propaganda + buildFilterSentence'da propaganda detayları + serbest keyword'ler.
 import { SEMANTIC_FIELDS, FIELD_DEFS, LLM_FIELDS, SCHEMA_VERSION, TAXONOMY_VERSION } from "./fields.config.js";
 import { norm, yearOf, safeJSON } from "./db.js";
+import SETTINGS from "./settings.js";
 
-const DEFAULT_MIN_IMDB_VOTES = 100;
+const DEFAULT_MIN_IMDB_VOTES = SETTINGS.limits.filterDefaults.minImdbVotes;
 const INTENSITY_TR = { none: "hiç yok", few: "bir veya birkaç sahnede var", side: "yan konu (yoğun)", main: "ana konu (çok yoğun)" };
 const APPROACH_TR = { bad: "kötü gösteriyor", neutral: "tarafsız kalıyor", legit: "meşrulaştırıyor" };
 const TRAIT_TR = {

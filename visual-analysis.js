@@ -1,11 +1,12 @@
+import SETTINGS from "./settings.js";
 // Test-only multimodal film-still analysis. Keeps visual evidence separate from text LLM fields.
 import { putVisualProfile } from "./db.js";
 
-const MAX_SAMPLES = 20;
-const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
-const MAX_TOTAL_BYTES = 8 * 1024 * 1024;
-const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
-const GROQ_VISION_MODEL = "qwen/qwen3.8-27b"; // Groq vision endpoint currently documents max 3 images/request.
+const MAX_SAMPLES = SETTINGS.visualAnalysis.maxSamples;
+const MAX_IMAGE_BYTES = SETTINGS.visualAnalysis.maxImageBytes;
+const MAX_TOTAL_BYTES = SETTINGS.visualAnalysis.maxTotalBytes;
+const GEMINI_MODELS = SETTINGS.llm.gemini.modelChain;
+const GROQ_VISION_MODEL = SETTINGS.visualAnalysis.groqVisionModel; // Groq vision endpoint currently documents max 3 images/request.
 const PROMPT = `Film sinematografisi ve görüntü dili uzmanısın. Ekli görseller aynı filmin seçilmiş SAHNE kareleridir.
 YALNIZCA karelerde doğrudan gözlenen kanıtları sınıflandır. Poster, logo, afiş, portre veya sahne olmadığı açık görselleri geçersiz say.
 Her geçerli kare için: day_night = day|night|twilight|unknown; indoor_outdoor = indoor|outdoor|mixed|unknown; color_mode = color|black_white|sepia|unknown.
@@ -44,13 +45,13 @@ function geminiInput(parts) { return parts.map(p=>p.text!==undefined?{type:"text
 async function callGeminiMethod(model,key,method,parts,signal) {
   const headers={"Content-Type":"application/json","x-goog-api-key":key,"Api-Revision":"2026-05-20"};
   if(method==="Interactions") {
-    const r=await fetch("https://generativelanguage.googleapis.com/v1beta/interactions",{method:"POST",headers,body:JSON.stringify({model,input:geminiInput(parts)}),signal:AbortSignal.any([signal,AbortSignal.timeout(25000)].filter(Boolean))});
+    const r=await fetch(`${SETTINGS.integrations.geminiBaseUrl}/interactions`,{method:"POST",headers,body:JSON.stringify({model,input:geminiInput(parts)}),signal:AbortSignal.any([signal,AbortSignal.timeout(SETTINGS.sources.providerTimeoutMs.visualGemini)].filter(Boolean))});
     const t=await r.text(); if(!r.ok)throw new Error(`Interactions HTTP ${r.status}: ${t.slice(0,180)}`); const d=JSON.parse(t); const text=d.output_text||d.output?.flatMap?.(x=>x.content||[]).map(x=>x.text||"").join("\n")||""; if(!text)throw new Error("Interactions boş yanıt döndürdü"); return {text,data:d};
   }
   const streaming=method==="StreamGenerateContent";
   const url=`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:${streaming?"streamGenerateContent?alt=sse":"generateContent"}`;
-  const body={contents:[{role:"user",parts}],generationConfig:{temperature:0.1,responseMimeType:"application/json",maxOutputTokens:2600}};
-  const r=await fetch(url,{method:"POST",headers,body:JSON.stringify(body),signal:AbortSignal.any([signal,AbortSignal.timeout(25000)].filter(Boolean))});
+  const body={contents:[{role:"user",parts}],generationConfig:{temperature:0.1,responseMimeType:"application/json",maxOutputTokens:SETTINGS.visualAnalysis.geminiMaxOutputTokens}};
+  const r=await fetch(url,{method:"POST",headers,body:JSON.stringify(body),signal:AbortSignal.any([signal,AbortSignal.timeout(SETTINGS.sources.providerTimeoutMs.visualGemini)].filter(Boolean))});
   if(!r.ok)throw new Error(`${method} HTTP ${r.status}: ${(await r.text()).slice(0,180)}`);
   if(!streaming){const d=await r.json();const text=outputText(d);if(!text)throw new Error("GenerateContent boş yanıt döndürdü");return {text,data:d};}
   if(!r.body)throw new Error("StreamGenerateContent boş stream gövdesi");
@@ -64,16 +65,16 @@ async function callGemini(env,parts,signal) {
   if(!keys.length)throw new Error("Gemini görsel analiz anahtarı tanımlı değil.");
   const preferred=String(env.GEMINI_VISUAL_MODEL||env.GEMINI_MODEL||"").trim();
   const models=[...new Set([preferred,...GEMINI_MODELS].filter(Boolean))]; const errors=[];
-  const deadline=Date.now()+160000; let attempts=0;
+  const deadline=Date.now()+SETTINGS.visualAnalysis.geminiDeadlineMs; let attempts=0;
   for(const model of models) for(let ki=0;ki<keys.length;ki++) {
     const methods=["Interactions","GenerateContent","StreamGenerateContent"];
     for(const method of methods) {
-      if(attempts>=18 || Date.now()>=deadline) break;
+      if(attempts>=SETTINGS.visualAnalysis.geminiMaxAttempts || Date.now()>=deadline) break;
       attempts++;
       try { const result=await callGeminiMethod(model,keys[ki],method,parts,signal); return {analysis:parseJson(result.text),provider:"gemini",model,method,keySlot:ki+1,usage:result.data?.usageMetadata||null}; }
       catch(e){if(signal?.aborted)throw e;errors.push(`${model}/${method}/key${ki+1}: ${String(e.message||e).slice(0,100)}`);}
     }
-    if(attempts>=18 || Date.now()>=deadline) break;
+    if(attempts>=SETTINGS.visualAnalysis.geminiMaxAttempts || Date.now()>=deadline) break;
   }
   throw new Error(`Gemini görsel yöntem/model zinciri başarısız: ${errors.slice(-8).join(" | ")}`);
 }
@@ -82,12 +83,12 @@ async function callGroq(env,used,images,signal) {
   if(!keys.length)throw new Error("Groq görsel analiz anahtarı tanımlı değil.");
   const merged={per_image:[],errors:[]}; let chosenKey=1;
   // Groq Qwen vision model accepts at most three images per request. Analyze chunks, then merge frame-level observations.
-  for(let start=0;start<used.length;start+=3) {
-    const chunk=used.slice(start,start+3),imgs=images.slice(start,start+3);let ok=null,last=null;
+  for(let start=0;start<used.length;start+=SETTINGS.visualAnalysis.groqImagesPerRequest) {
+    const chunk=used.slice(start,start+SETTINGS.visualAnalysis.groqImagesPerRequest),imgs=images.slice(start,start+SETTINGS.visualAnalysis.groqImagesPerRequest);let ok=null,last=null;
     const prompt=[{type:"text",text:PROMPT+" Bu istekte yalnızca verilen kareleri değerlendir. Oranları bu alt küme için hesapla; her per_image kaydında verilen source_id değerini aynen kullan."}];
     chunk.forEach((s,i)=>{prompt.push({type:"text",text:`source_id=${String(s.source_id||s.id)}`});prompt.push({type:"image_url",image_url:{url:`data:${imgs[i].mimeType};base64,${toBase64(imgs[i].bytes)}`}});});
     for(let k=0;k<keys.length&&!ok;k++)try{
-      const r=await fetch("https://api.groq.com/openai/v1/chat/completions",{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${keys[k]}`},body:JSON.stringify({model:GROQ_VISION_MODEL,messages:[{role:"user",content:prompt}],temperature:0.1,max_completion_tokens:2200}),signal:AbortSignal.any([signal,AbortSignal.timeout(25000)].filter(Boolean))});
+      const r=await fetch(`${SETTINGS.integrations.groqBaseUrl}/chat/completions`,{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${keys[k]}`},body:JSON.stringify({model:GROQ_VISION_MODEL,messages:[{role:"user",content:prompt}],temperature:0.1,max_completion_tokens:SETTINGS.visualAnalysis.groqMaxOutputTokens}),signal:AbortSignal.any([signal,AbortSignal.timeout(SETTINGS.sources.providerTimeoutMs.visualGemini)].filter(Boolean))});
       const t=await r.text();if(!r.ok)throw new Error(`Groq HTTP ${r.status}: ${t.slice(0,180)}`);const d=JSON.parse(t);const text=d.choices?.[0]?.message?.content||"";if(!text)throw new Error("Groq boş yanıt döndürdü");ok={analysis:parseJson(text),usage:d.usage};chosenKey=k+1;
     }catch(e){last=e;}
     if(!ok)throw last||new Error("Groq görsel analiz başarısız");

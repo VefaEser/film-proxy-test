@@ -5,8 +5,8 @@ import { crawloraStillFrames, getCrawloraDiagnostics } from "./crawlora-images.j
 import SETTINGS from "./settings.js";
 import { createTavilyManager } from "./tavily-manager.js";
 
-const TMDB_BASE = "https://api.themoviedb.org/3";
-const USER_AGENT = "FilmKesifMotoru/1.0 (https://github.com/disfilm/film-proxy-test; contact:vefaeser@ornitonerenk.com)";
+const TMDB_BASE = SETTINGS.integrations.tmdbBaseUrl;
+const USER_AGENT = SETTINGS.sources.userAgent;
 const tavilyManager = createTavilyManager(SETTINGS.sources.tavily);
 
 const keyRot = {
@@ -45,7 +45,7 @@ export function getKeyHealth() {
   };
 }
 
-async function fetchJSON(url, options = {}, label = "Uzak servis", timeoutMs = 18000, outerSignal) {
+async function fetchJSON(url, options = {}, label = "Uzak servis", timeoutMs = SETTINGS.sources.defaultFetchTimeoutMs, outerSignal) {
   const signals = [];
   if (outerSignal) signals.push(outerSignal);
   if (timeoutMs) signals.push(AbortSignal.timeout(timeoutMs));
@@ -59,7 +59,7 @@ async function fetchJSON(url, options = {}, label = "Uzak servis", timeoutMs = 1
   if (!res.ok) {
     const err = new Error(`${label}: HTTP ${res.status} ${body.slice(0, 300)}`);
     err.status = res.status;
-    if (res.status === 429) { const retryAfter = Number(res.headers.get("retry-after") || 0); err.retryAfterMs = retryAfter > 0 ? retryAfter * 1000 : 60000; }
+    if (res.status === 429) { const retryAfter = Number(res.headers.get("retry-after") || 0); err.retryAfterMs = retryAfter > 0 ? retryAfter * 1000 : SETTINGS.sources.retryAfterFallbackMs; }
     throw err;
   }
   if (!data) throw new Error(`${label}: JSON yanıtı alınamadı`);
@@ -78,7 +78,7 @@ export async function tmdb(env, path, params = {}, outerSignal) {
     url.searchParams.set("api_key", picked.key);
     for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
     try {
-      return await fetchJSON(url.toString(), {}, "TMDB", 18000, outerSignal);
+      return await fetchJSON(url.toString(), {}, "TMDB", SETTINGS.sources.providerTimeoutMs.tmdb, outerSignal);
     } catch (e) {
       lastErr = e;
       if (e.status === 401) { markKeyDead("tmdb", picked.index, 86400000); console.warn(`[tmdb] key#${picked.index} 401 → 24 saat devre dışı`); continue; }
@@ -90,8 +90,8 @@ export async function tmdb(env, path, params = {}, outerSignal) {
 }
 
 // === YENİ: OMDb in-memory cache (5dk TTL, max 100 entry) ===
-const OMDB_CACHE_TTL_MS = 5 * 60 * 1000;
-const OMDB_CACHE_MAX = 100;
+const OMDB_CACHE_TTL_MS = SETTINGS.cache.omdbMemory.ttlMs;
+const OMDB_CACHE_MAX = SETTINGS.cache.omdbMemory.maxEntries;
 const omdbCache = new Map();
 function omdbCacheKey(params) {
   // Deterministik key: parametreleri alfabetik sırala, sadece i/t/y/type kullan (apikey hariç)
@@ -133,7 +133,7 @@ function omdbCacheSet(key, data) {
   omdbCache.set(key, { ts: Date.now(), data });
 }
 
-const OMDb_DEAD_MS = 3600 * 1000;
+const OMDb_DEAD_MS = SETTINGS.sources.keyCooldownMs.omdbUnauthorized;
 export async function omdb(env, params, outerSignal) {
   initKeys(env);
   if (!keyRot.omdb.keys.length) throw new Error("OMDB_API_KEY tanımlı değil.");
@@ -155,7 +155,7 @@ export async function omdb(env, params, outerSignal) {
     url.searchParams.set("apikey", picked.key);
     for (const [k, v] of Object.entries(params)) if (v) url.searchParams.set(k, v);
     try {
-      const data = await fetchJSON(url.toString(), {}, "OMDb", 18000, outerSignal);
+      const data = await fetchJSON(url.toString(), {}, "OMDb", SETTINGS.sources.providerTimeoutMs.omdb, outerSignal);
       if (data.Response === "False") throw new Error(data.Error || "OMDb sonucu bulunamadı.");
       // === YENİ: başarılı yanıtı cache'e at ===
       omdbCacheSet(cacheKey, data);
@@ -270,7 +270,7 @@ export async function metatakeExtended(env, movie, outerSignal) {
   if (!title) return null;
   const headers = { "Accept": "application/json", "User-Agent": USER_AGENT };
   try {
-    const searchData = await fetchJSON(`https://metatake.net/api/v1/films?q=${encodeURIComponent(title)}&limit=5`, { headers }, "Metatake search", 10000, outerSignal);
+    const searchData = await fetchJSON(`https://metatake.net/api/v1/films?q=${encodeURIComponent(title)}&limit=5`, { headers }, "Metatake search", SETTINGS.sources.providerTimeoutMs.metaTakeSearch, outerSignal);
     const films = Array.isArray(searchData?.films) ? searchData.films : [];
     if (!films.length) return null;
     const year = yearOf(movie);
@@ -278,10 +278,10 @@ export async function metatakeExtended(env, movie, outerSignal) {
     const slug = match.slug;
     if (!slug) return null;
     let film = null;
-    try { film = await fetchJSON(`https://metatake.net/api/v1/films/${encodeURIComponent(slug)}`, { headers }, "Metatake film", 10000, outerSignal); } catch (e) { console.warn("metatake film:", e.message); }
+    try { film = await fetchJSON(`https://metatake.net/api/v1/films/${encodeURIComponent(slug)}`, { headers }, "Metatake film", SETTINGS.sources.providerTimeoutMs.metaTakeFilm, outerSignal); } catch (e) { console.warn("metatake film:", e.message); }
     let locations = [];
     try {
-      const locData = await fetchJSON(`https://metatake.net/api/v1/locations?film=${encodeURIComponent(slug)}&limit=100`, { headers }, "Metatake locations", 10000, outerSignal);
+      const locData = await fetchJSON(`https://metatake.net/api/v1/locations?film=${encodeURIComponent(slug)}&limit=100`, { headers }, "Metatake locations", SETTINGS.sources.providerTimeoutMs.metaTakeLocations, outerSignal);
       const locList = Array.isArray(locData?.locations) ? locData.locations : [];
       locations = locList.map(loc => ({ name: String(loc.name || "").trim(), country: String(loc.country || "").trim(), city: "", layer: String(loc.layer || "filmed"), kind: String(loc.role || ""), lat: loc.lat != null ? Number(loc.lat) : null, lng: loc.lng != null ? Number(loc.lng) : null, precision: loc.precision || null })).filter(l => l.name);
     } catch (e) { console.warn("metatake locations:", e.message); }
@@ -364,8 +364,8 @@ function getImdbId(movie = {}) {
 async function readSubtitlePlainText(response) {
   if (!response || !response.ok) return null;
 
-  const MAX_ARCHIVE_BYTES = 25 * 1024 * 1024;
-  const MAX_TEXT_BYTES = 20 * 1024 * 1024;
+  const MAX_ARCHIVE_BYTES = SETTINGS.subtitles.archiveMaxBytes;
+  const MAX_TEXT_BYTES = SETTINGS.subtitles.textMaxBytes;
   const SUPPORTED = /\.(srt|vtt|ass|ssa|txt)$/i;
 
   async function readStreamLimited(stream, maxBytes) {
@@ -907,9 +907,9 @@ async function readSubtitlePlainText(response) {
     return null;
   }
 }
-async function opensubtitlesDensity(env, movie, outerSignal) { if (!env.OPENSUBTITLES_API_KEY) return null; const imdbId = getImdbId(movie); const runtime = getRuntimeMinutes(movie); if (!imdbId || !runtime) return null; try { const base = "https://api.opensubtitles.com/api/v1"; const headers = { "Api-Key": env.OPENSUBTITLES_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`${base}/subtitles?imdb_id=${encodeURIComponent(imdbId)}&languages=en`, { headers }, "OpenSubtitles search", 15000, outerSignal); const items = Array.isArray(search?.data) ? search.data : []; if (!items.length) return null; items.sort((a, b) => Number((b.attributes?.download_count) || 0) - Number((a.attributes?.download_count) || 0)); const fileId = items[0]?.attributes?.files?.[0]?.file_id; if (!fileId) return null; if (!env.OPENSUBTITLES_USERNAME || !env.OPENSUBTITLES_PASSWORD) return null; const login = await fetchJSON(`${base}/login`, { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ username: env.OPENSUBTITLES_USERNAME, password: env.OPENSUBTITLES_PASSWORD }) }, "OpenSubtitles login", 10000, outerSignal); const token = login?.token; if (!token) return null; const dl = await fetchJSON(`${base}/download`, { method: "POST", headers: { ...headers, "Content-Type": "application/json", "Authorization": `Bearer ${token}` }, body: JSON.stringify({ file_id: fileId }) }, "OpenSubtitles download", 15000, outerSignal); const link = dl?.link; if (!link) return null; const subRes = await fetch(link, { signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const plain = await readSubtitlePlainText(subRes); if (!plain) return null; const chars = plain.length; if (chars < 500) return null; const density = Math.max(0, Math.min(100, (chars / runtime) / 10)); return { density, chars, runtime, source: "opensubtitles" }; } catch (e) { console.warn("opensubtitles:", e.message); return null; } }
-async function subsourceDensity(env, movie, outerSignal) { if (!env.SUBSOURCE_API_KEY) return null; const imdbId = getImdbId(movie); const runtime = getRuntimeMinutes(movie); if (!imdbId || !runtime) return null; try { const headers = { "X-API-Key": env.SUBSOURCE_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`https://api.subsource.net/api/v1/search?imdb=${encodeURIComponent(imdbId)}&language=en`, { headers }, "SubSource search", 15000, outerSignal); const items = Array.isArray(search?.subtitles) ? search.subtitles : (Array.isArray(search?.data) ? search.data : []); if (!items.length) return null; const best = items[0]; const downloadUrl = best?.download_url || best?.url; if (!downloadUrl) return null; const subRes = await fetch(downloadUrl, { headers, signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const plain = await readSubtitlePlainText(subRes); if (!plain) return null; const chars = plain.length; if (chars < 500) return null; const density = Math.max(0, Math.min(100, (chars / runtime) / 10)); return { density, chars, runtime, source: "subsource" }; } catch (e) { console.warn("subsource:", e.message); return null; } }
-async function subdlDensity(env, movie, outerSignal) { if (!env.SUBDL_API_KEY) return null; const imdbId = getImdbId(movie); const runtime = getRuntimeMinutes(movie); if (!imdbId || !runtime) return null; try { const headers = { "api_key": env.SUBDL_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`https://api.subdl.com/api/v1/subtitles?api_key=${encodeURIComponent(env.SUBDL_API_KEY)}&imdb_id=${encodeURIComponent(imdbId)}&languages=EN`, { headers }, "SubDL search", 15000, outerSignal); const items = Array.isArray(search?.subtitles) ? search.subtitles : (Array.isArray(search?.data) ? search.data : []); if (!items.length) return null; const best = items[0]; const link = best?.url || best?.download_url; if (!link) return null; const fullUrl = link.startsWith("http") ? link : `https://dl.subdl.com${link}`; const subRes = await fetch(fullUrl, { signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const plain = await readSubtitlePlainText(subRes); if (!plain) return null; const chars = plain.length; if (chars < 500) return null; const density = Math.max(0, Math.min(100, (chars / runtime) / 10)); return { density, chars, runtime, source: "subdl" }; } catch (e) { console.warn("subdl:", e.message); return null; } }
+async function opensubtitlesDensity(env, movie, outerSignal) { if (!env.OPENSUBTITLES_API_KEY) return null; const imdbId = getImdbId(movie); const runtime = getRuntimeMinutes(movie); if (!imdbId || !runtime) return null; try { const base = SETTINGS.integrations.openSubtitlesBaseUrl; const headers = { "Api-Key": env.OPENSUBTITLES_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`${base}/subtitles?imdb_id=${encodeURIComponent(imdbId)}&languages=en`, { headers }, "OpenSubtitles search", SETTINGS.subtitles.providerTimeouts.openSubtitlesSearchMs, outerSignal); const items = Array.isArray(search?.data) ? search.data : []; if (!items.length) return null; items.sort((a, b) => Number((b.attributes?.download_count) || 0) - Number((a.attributes?.download_count) || 0)); const fileId = items[0]?.attributes?.files?.[0]?.file_id; if (!fileId) return null; if (!env.OPENSUBTITLES_USERNAME || !env.OPENSUBTITLES_PASSWORD) return null; const login = await fetchJSON(`${base}/login`, { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ username: env.OPENSUBTITLES_USERNAME, password: env.OPENSUBTITLES_PASSWORD }) }, "OpenSubtitles login", SETTINGS.subtitles.providerTimeouts.openSubtitlesLoginMs, outerSignal); const token = login?.token; if (!token) return null; const dl = await fetchJSON(`${base}/download`, { method: "POST", headers: { ...headers, "Content-Type": "application/json", "Authorization": `Bearer ${token}` }, body: JSON.stringify({ file_id: fileId }) }, "OpenSubtitles download", SETTINGS.subtitles.providerTimeouts.openSubtitlesDownloadMs, outerSignal); const link = dl?.link; if (!link) return null; const subRes = await fetch(link, { signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const plain = await readSubtitlePlainText(subRes); if (!plain) return null; const chars = plain.length; if (chars < SETTINGS.subtitles.minimumTextChars) return null; const density = Math.max(0, Math.min(100, (chars / runtime) / (SETTINGS.subtitles.charsPerMinuteAt100Percent / 100))); return { density, chars, runtime, source: "opensubtitles" }; } catch (e) { console.warn("opensubtitles:", e.message); return null; } }
+async function subsourceDensity(env, movie, outerSignal) { if (!env.SUBSOURCE_API_KEY) return null; const imdbId = getImdbId(movie); const runtime = getRuntimeMinutes(movie); if (!imdbId || !runtime) return null; try { const headers = { "X-API-Key": env.SUBSOURCE_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`${SETTINGS.integrations.subSourceBaseUrl}/search?imdb=${encodeURIComponent(imdbId)}&language=en`, { headers }, "SubSource search", SETTINGS.subtitles.providerTimeouts.subSourceSearchMs, outerSignal); const items = Array.isArray(search?.subtitles) ? search.subtitles : (Array.isArray(search?.data) ? search.data : []); if (!items.length) return null; const best = items[0]; const downloadUrl = best?.download_url || best?.url; if (!downloadUrl) return null; const subRes = await fetch(downloadUrl, { headers, signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const plain = await readSubtitlePlainText(subRes); if (!plain) return null; const chars = plain.length; if (chars < SETTINGS.subtitles.minimumTextChars) return null; const density = Math.max(0, Math.min(100, (chars / runtime) / (SETTINGS.subtitles.charsPerMinuteAt100Percent / 100))); return { density, chars, runtime, source: "subsource" }; } catch (e) { console.warn("subsource:", e.message); return null; } }
+async function subdlDensity(env, movie, outerSignal) { if (!env.SUBDL_API_KEY) return null; const imdbId = getImdbId(movie); const runtime = getRuntimeMinutes(movie); if (!imdbId || !runtime) return null; try { const headers = { "api_key": env.SUBDL_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`${SETTINGS.integrations.subDlBaseUrl}/subtitles?api_key=${encodeURIComponent(env.SUBDL_API_KEY)}&imdb_id=${encodeURIComponent(imdbId)}&languages=EN`, { headers }, "SubDL search", SETTINGS.subtitles.providerTimeouts.subDlSearchMs, outerSignal); const items = Array.isArray(search?.subtitles) ? search.subtitles : (Array.isArray(search?.data) ? search.data : []); if (!items.length) return null; const best = items[0]; const link = best?.url || best?.download_url; if (!link) return null; const fullUrl = link.startsWith("http") ? link : `${SETTINGS.integrations.subDlDownloadBaseUrl}${link}`; const subRes = await fetch(fullUrl, { signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const plain = await readSubtitlePlainText(subRes); if (!plain) return null; const chars = plain.length; if (chars < SETTINGS.subtitles.minimumTextChars) return null; const density = Math.max(0, Math.min(100, (chars / runtime) / (SETTINGS.subtitles.charsPerMinuteAt100Percent / 100))); return { density, chars, runtime, source: "subdl" }; } catch (e) { console.warn("subdl:", e.message); return null; } }
 export async function fetchSubtitleDensity(env, movie, outerSignal) {
   const sources = [
     ["subsource", subsourceDensity],
@@ -1084,7 +1084,7 @@ async function wikidataImages(env, imdbId, outerSignal) {
     const empty = []; empty.diagnostics = diagnostics; return empty;
   }
   diagnostics.requested = 1;
-  const query = `SELECT ?item ?itemLabel ?image WHERE { ?item wdt:P345 "${imdbId}"; wdt:P18 ?image. SERVICE wikibase:label { bd:serviceParam wikibase:language "en,tr". } } LIMIT 30`;
+  const query = `SELECT ?item ?itemLabel ?image WHERE { ?item wdt:P345 "${imdbId}"; wdt:P18 ?image. SERVICE wikibase:label { bd:serviceParam wikibase:language "en,tr". } } LIMIT ${SETTINGS.sources.queryLimits.wikidataInitialImages}`;
   const url = "https://query.wikidata.org/sparql?query=" + encodeURIComponent(query);
   const data = await fetchJSON(url, { headers: { "Accept": "application/sparql-results+json", "User-Agent": USER_AGENT } }, "Wikidata images", 18000, outerSignal);
   const bindings = data.results?.bindings || [];
@@ -1168,7 +1168,7 @@ function selectRepresentativeImages(groups, limit = 20) {
   return ordered.slice(0, limit).map((x, i) => ({ ...x, sample_order: i + 1, source_type: "still_frame" }));
 }
 const VISUAL_SAMPLE_POLICY_VERSION = 6;
-const VISUAL_SAMPLE_CACHE_TTL_SECONDS = 6 * 60 * 60;
+const VISUAL_SAMPLE_CACHE_TTL_SECONDS = SETTINGS.cache.visualSamples.ttlSeconds;
 
 async function loadVisualSampleSetMeta(env, movieId) {
   if (!env.DB || !movieId) return null;
@@ -1234,7 +1234,7 @@ async function saveVisualSamples(env, movieId, images) {
   }
   await env.DB.batch(statements);
 }
-async function wikidataBatchOnce(env, movies, timeoutMs, outerSignal) { const results = new Map(); if (!movies.length) return results; const rows = movies.map(m => { const title = (m.original_title || m.title || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"'); return `("${title}"@en ${m.id})`; }).join(" "); const query = `SELECT ?movieId ?item ?originalWorkLabel ?filmingLocationLabel ?filmingCountryLabel ?award ?awardLabel ?nominatedLabel WHERE { VALUES (?title ?movieId) { ${rows} } ?item rdfs:label ?title . ?item wdt:P31 wd:Q11424 . OPTIONAL { ?item wdt:P144 ?originalWork. } OPTIONAL { ?item wdt:P915 ?filmingLocation. } OPTIONAL { ?filmingLocation wdt:P17 ?filmingCountry. } OPTIONAL { ?item wdt:P166 ?award. } OPTIONAL { ?item wdt:P1411 ?nominated. } SERVICE wikibase:label { bd:serviceParam wikibase:language "en,tr". } } LIMIT 300`; const url = "https://query.wikidata.org/sparql?query=" + encodeURIComponent(query); const data = await fetchJSON(url, { headers: { "Accept": "application/sparql-results+json", "User-Agent": USER_AGENT } }, "Wikidata", timeoutMs, outerSignal); const bindings = data.results?.bindings || []; const byId = new Map(); for (const b of bindings) { const id = b.movieId?.value || ""; if (!byId.has(id)) byId.set(id, { originalWork: null, locations: new Set(), countries: new Set(), awards: new Set(), nominations: new Set() }); const rec = byId.get(id); if (b.originalWorkLabel?.value) rec.originalWork = b.originalWorkLabel.value; if (b.filmingLocationLabel?.value) rec.locations.add(b.filmingLocationLabel.value); if (b.filmingCountryLabel?.value) rec.countries.add(b.filmingCountryLabel.value); const aq = b.award?.value || ""; if (aq) { const q = aq.split("/").pop(); if (/^Q\d+$/.test(q)) rec.awards.add(q); } const nq = b.nominated?.value || ""; if (nq) { const q = nq.split("/").pop(); if (/^Q\d+$/.test(q)) rec.nominations.add(q); } } for (const [id, rec] of byId) results.set(id, { originalWork: rec.originalWork, filmingLocations: [...rec.locations], filmingCountries: [...rec.countries], awards: [...rec.awards], nominations: [...rec.nominations] }); return results; }
+async function wikidataBatchOnce(env, movies, timeoutMs, outerSignal) { const results = new Map(); if (!movies.length) return results; const rows = movies.map(m => { const title = (m.original_title || m.title || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"'); return `("${title}"@en ${m.id})`; }).join(" "); const query = `SELECT ?movieId ?item ?originalWorkLabel ?filmingLocationLabel ?filmingCountryLabel ?award ?awardLabel ?nominatedLabel WHERE { VALUES (?title ?movieId) { ${rows} } ?item rdfs:label ?title . ?item wdt:P31 wd:Q11424 . OPTIONAL { ?item wdt:P144 ?originalWork. } OPTIONAL { ?item wdt:P915 ?filmingLocation. } OPTIONAL { ?filmingLocation wdt:P17 ?filmingCountry. } OPTIONAL { ?item wdt:P166 ?award. } OPTIONAL { ?item wdt:P1411 ?nominated. } SERVICE wikibase:label { bd:serviceParam wikibase:language "en,tr". } } LIMIT ${SETTINGS.sources.queryLimits.wikidataBatchRows}`; const url = "https://query.wikidata.org/sparql?query=" + encodeURIComponent(query); const data = await fetchJSON(url, { headers: { "Accept": "application/sparql-results+json", "User-Agent": USER_AGENT } }, "Wikidata", timeoutMs, outerSignal); const bindings = data.results?.bindings || []; const byId = new Map(); for (const b of bindings) { const id = b.movieId?.value || ""; if (!byId.has(id)) byId.set(id, { originalWork: null, locations: new Set(), countries: new Set(), awards: new Set(), nominations: new Set() }); const rec = byId.get(id); if (b.originalWorkLabel?.value) rec.originalWork = b.originalWorkLabel.value; if (b.filmingLocationLabel?.value) rec.locations.add(b.filmingLocationLabel.value); if (b.filmingCountryLabel?.value) rec.countries.add(b.filmingCountryLabel.value); const aq = b.award?.value || ""; if (aq) { const q = aq.split("/").pop(); if (/^Q\d+$/.test(q)) rec.awards.add(q); } const nq = b.nominated?.value || ""; if (nq) { const q = nq.split("/").pop(); if (/^Q\d+$/.test(q)) rec.nominations.add(q); } } for (const [id, rec] of byId) results.set(id, { originalWork: rec.originalWork, filmingLocations: [...rec.locations], filmingCountries: [...rec.countries], awards: [...rec.awards], nominations: [...rec.nominations] }); return results; }
 export async function wikidataBatch(env, movies, outerSignal) { try { return await wikidataBatchOnce(env, movies, 25000, outerSignal); } catch (e) { console.warn("wikidata batch:", e.message); return new Map(); } }
 
 export async function handleImages(env, url, signal) {

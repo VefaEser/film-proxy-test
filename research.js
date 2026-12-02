@@ -1,4 +1,5 @@
 // research.js — Faz D fix: afterLocal skipTaxonomy + zengin AI payload
+import SETTINGS from "./settings.js";
 import { FIELD_DEFS, FIELD_RULES, SEMANTIC_FIELDS, LLM_FIELDS, CHARACTER_TRAITS_LIST, STORY_DIMENSIONS_LIST, TAXONOMY_LLM_FIELDS, SCHEMA_VERSION, TAXONOMY_VERSION } from "./fields.config.js";
 
 const STORY_DIMENSION_SLUGS = new Set(["has_sequel", "is_sequel", "series_sequel", "series_prequel", "series_spinoff", "reboot", "film_franchise", "remake", "similar_script_version", "same_plot_diff_script", "same_plot_diff_angle"]);
@@ -31,7 +32,7 @@ import { filmmapLocations, metatakeExtended, wikidataBatch, fetchSubtitleDensity
 import { buildFilterSentence, buildFilterContext, semanticSignature, hasSemanticFilters, ratioFieldsNeeded, locationFieldsNeeded, taxonomyFieldsNeeded, evaluateFilters, getLocationCount } from "./filters.js";
 import { getAllConfig, getMovieLists } from "./config.js";
 
-const FILMMAP_LIMIT = 3;
+const FILMMAP_LIMIT = SETTINGS.research.filmMapMaxItems;
 const VALID_CHARACTER_TRAITS = new Set(CHARACTER_TRAITS_LIST);
 const VALID_STORY_DIMENSIONS = new Set(STORY_DIMENSIONS_LIST);
 
@@ -52,7 +53,7 @@ const NUMERIC_BOUNDS = {
   location_count: [1, 100]
 };
 
-const MAX_STAGE2_GROUPS = 3;
+const MAX_STAGE2_GROUPS = SETTINGS.research.stage2MaxGroups;
 
 // Visual observations remain in visual_profile_fields; this creates an in-memory filter view only.
 function withVisualEvidence(textProfile, visualProfile) {
@@ -97,13 +98,13 @@ function buildMoviePayload(m) {
     title: m.title,
     original_title: m.original_title,
     year: yearOf(m),
-    overview: (m.overview || "").slice(0, 400),
-    genres: Array.isArray(m.genres) ? m.genres.slice(0, 10) : null,
-    director: Array.isArray(m.director) ? m.director.slice(0, 3).map(d => d?.name || d).filter(Boolean) : null,
-    cast: Array.isArray(m.cast) ? m.cast.slice(0, 3).map(c => c?.name || c).filter(Boolean) : null,
-    production_countries: Array.isArray(m.production_countries) ? m.production_countries.slice(0, 5) : null,
+    overview: (m.overview || "").slice(0, SETTINGS.research.payload.overviewMaxChars),
+    genres: Array.isArray(m.genres) ? m.genres.slice(0, SETTINGS.research.payload.genresMaxItems) : null,
+    director: Array.isArray(m.director) ? m.director.slice(0, SETTINGS.research.payload.directorMaxItems).map(d => d?.name || d).filter(Boolean) : null,
+    cast: Array.isArray(m.cast) ? m.cast.slice(0, SETTINGS.research.payload.castMaxItems).map(c => c?.name || c).filter(Boolean) : null,
+    production_countries: Array.isArray(m.production_countries) ? m.production_countries.slice(0, SETTINGS.research.payload.productionCountriesMaxItems) : null,
     original_language: m.original_language || null,
-    keywords: Array.isArray(m.keywords) ? m.keywords.slice(0, 12) : null
+    keywords: Array.isArray(m.keywords) ? m.keywords.slice(0, SETTINGS.research.payload.keywordsMaxItems) : null
   };
 }
 
@@ -174,10 +175,10 @@ async function classifyBatch(
     id: m.id,
     title: m.original_title || m.title || "",
     year: yearOf(m),
-    overview: (m.overview || "").slice(0, 300)
+    overview: (m.overview || "").slice(0, SETTINGS.research.payload.stage1OverviewMaxChars)
   }));
 
-  const aiInstruction = String(context.aiInstruction || "").trim().slice(0, 300);
+  const aiInstruction = String(context.aiInstruction || "").trim().slice(0, SETTINGS.research.aiInstructionMaxChars);
   const template = await getPromptTemplate(env, "prompt_template.stage1");
 
   let prompt = template
@@ -209,7 +210,7 @@ async function classifyBatch(
 
     byId.set(String(item.id), {
       verdict: ["yes", "no", "unknown"].includes(match) ? match : "unknown",
-      reason: String(item.reason || "").slice(0, 200)
+      reason: String(item.reason || "").slice(0, SETTINGS.research.payload.reasonMaxChars)
     });
   }
 
@@ -778,7 +779,7 @@ export async function handleResearchStream(env, body, controller, signal) {
       }
     }
 
-    const ENRICH_CONCURRENCY = 4;
+    const ENRICH_CONCURRENCY = SETTINGS.research.enrichmentConcurrency;
     const allCoveredFields = [];
 
     for (let i = 0; i < prepared.length; i += ENRICH_CONCURRENCY) {
@@ -799,7 +800,7 @@ export async function handleResearchStream(env, body, controller, signal) {
           stage: p.staleDeterministic.length
             ? "zenginleştiriliyor"
             : "önbellekten",
-          fields: p.staleDeterministic.slice(0, 6)
+          fields: p.staleDeterministic.slice(0, SETTINGS.research.payload.staleDeterministicFieldsMaxItems)
         });
 
         try {
@@ -871,7 +872,7 @@ export async function handleResearchStream(env, body, controller, signal) {
       if (subtitleTargets.length) {
         const subFields = [];
 
-        await Promise.all(subtitleTargets.slice(0, 5).map(async p => {
+        await Promise.all(subtitleTargets.slice(0, SETTINGS.research.subtitleDensityMaxMoviesPerRun).map(async p => {
           try {
             const subtitleMovie = {
               ...p.movie,
@@ -1175,7 +1176,7 @@ export async function handleResearchStream(env, body, controller, signal) {
         total: afterLocal.length,
         title: "Oransal/semantik alanlar dolduruluyor",
         stage: "sınıflandırılıyor",
-        fields: stage2bFields.slice(0, 6)
+        fields: stage2bFields.slice(0, SETTINGS.research.payload.stage2bFieldsMaxItems)
       });
 
       const needMap = new Map();

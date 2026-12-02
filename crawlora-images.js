@@ -1,7 +1,8 @@
+import SETTINGS from "./settings.js";
 // Crawlora IMDb title still-frame adapter.
 // Only accept images explicitly linked to the requested IMDb title.
 const API_URL = "https://api.crawlora.net/api/v1/imdb/title/images";
-const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const CACHE_TTL_MS = SETTINGS.cache.crawloraImages.ttlMs;
 const responseCache = new Map();
 const diagnostics = new Map();
 

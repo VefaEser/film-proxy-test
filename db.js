@@ -1,8 +1,9 @@
+import SETTINGS from "./settings.js";
 // db.js — Faz B: taxonomy alanları arrayFields'a eklendi
 // Filtre kararları aktif şema ve taksonomi sürümleriyle etiketlenir.
 import { FIELD_DEFS, SCHEMA_VERSION, TAXONOMY_VERSION } from "./fields.config.js";
 
-export const VERDICT_TTL = 86400;
+export const VERDICT_TTL = SETTINGS.cache.verdictTtlSeconds;
 export const deadKeysCache = { ts: 0, gemini: new Map(), groq: new Set() };
 
 export const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS", "Access-Control-Allow-Headers": "Content-Type,Authorization" };

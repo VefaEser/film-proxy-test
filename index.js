@@ -4,6 +4,7 @@
 // Faz 6: /admin/config GET → auth varsa tüm config, yoksa sadece filter_info.*
 
 import { corsHeaders } from "./cors.js";
+import SETTINGS from "./settings.js";
 import { getFilterVerdictDiagnostics } from "./db.js";
 import { SCHEMA_VERSION, TAXONOMY_VERSION } from "./fields.config.js";
 import { testGeminiApiKey, testGroqApiKey } from "./llm.js";
@@ -27,7 +28,7 @@ const CORS = {
 
 // Cloudflare Worker üzerinde galeri küçük resmi üretimi.
 // Cloud Run server.js / Sharp kullanılmaz; dönüşüm cf.image üzerinden yapılır.
-const THUMB_MAX_BYTES = 20 * 1024;
+const THUMB_MAX_BYTES = SETTINGS.limits.thumbnailMaxBytes;
 const THUMB_ALLOWED_HOSTS = new Set([
   "image.tmdb.org",
   "upload.wikimedia.org",

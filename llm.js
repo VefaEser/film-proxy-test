@@ -1,18 +1,19 @@
 // llm.js — Gemini + Groq çağrıları, model zincirleri, failover ve prompt şablonları.
 // Faz 7 Aşama A: Gemini %60 + Groq %40 ayrı süre bütçesi, Groq için minimum 1 deneme payı
 // Faz 8 Phase B-2: in-flight lock + exponential backoff + token logging + RPM soft check
+import SETTINGS from "./settings.js";
 import { loadDeadKeys, isKeyDeadForModel, markDeadKey, logLlmCall, getDailyModelCalls, safeJSON, checkLlmRpm, acquireInFlightLock, simpleHash } from "./db.js";
 
-export const GEMINI_MODEL_CHAIN = ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
-export const GEMINI_MODEL_DEFAULT = "gemini-3.8-flash";
-export const GROQ_MODEL_CHAIN = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"];
-export const GROQ_MODEL_DEFAULT = "openai/gpt-oss-120b";
-const GROQ_BASE = "https://api.groq.com/openai/v1";
-const GOOGLE_INTERACTIONS = "https://generativelanguage.googleapis.com/v1beta/interactions";
-const GOOGLE_GENERATE = "https://generativelanguage.googleapis.com/v1beta/models";
-const GROQ_TPM_BUDGET = 7000;
-const LLM_DEADLINE_MS = 60000;
-const GEMINI_BUDGET_RATIO = 0.6;
+export const GEMINI_MODEL_CHAIN = [...SETTINGS.llm.gemini.modelChain];
+export const GEMINI_MODEL_DEFAULT = SETTINGS.llm.gemini.defaultModel;
+export const GROQ_MODEL_CHAIN = [...SETTINGS.llm.groq.modelChain];
+export const GROQ_MODEL_DEFAULT = SETTINGS.llm.groq.defaultModel;
+const GROQ_BASE = SETTINGS.integrations.groqBaseUrl;
+const GOOGLE_INTERACTIONS = `${SETTINGS.integrations.geminiBaseUrl}/interactions`;
+const GOOGLE_GENERATE = `${SETTINGS.integrations.geminiBaseUrl}/models`;
+const GROQ_TPM_BUDGET = SETTINGS.llm.groq.tpmBudget;
+const LLM_DEADLINE_MS = SETTINGS.llm.deadlineMs;
+const GEMINI_BUDGET_RATIO = SETTINGS.llm.geminiBudgetRatio;
 
 function makeAbortError(message = "İstemci isteği iptal etti.") {
   try { return new DOMException(message, "AbortError"); }
@@ -28,7 +29,7 @@ function _getRpmCheckCached(env, provider, model, keyIndex, limit) {
   const cacheKey = `${provider}|${model}|${keyIndex}`;
   const nowMs = Date.now();
   const cached = _rpmCheckCache.get(cacheKey);
-  if (cached && nowMs - cached.ts < 5000) return cached.promise;
+  if (cached && nowMs - cached.ts < SETTINGS.llm.rpmSoftCheckCacheTtlMs) return cached.promise;
   const promise = checkLlmRpm(env, provider, model, keyIndex, limit).catch(() => ({ ok: true, count: 0 }));
   _rpmCheckCache.set(cacheKey, { ts: nowMs, promise });
   return promise;
@@ -38,7 +39,7 @@ function _getRpmCheckCached(env, provider, model, keyIndex, limit) {
 function backoffMs(attempt, errorClass) {
   if (errorClass === "ratelimit-minute" || errorClass === "ratelimit" || errorClass === "ratelimit-daily") return 0;
   if (errorClass === "invalid" || errorClass === "invalid-param") return 0;
-  return Math.min(1000, 200 * attempt);
+  return Math.min(SETTINGS.llm.retry.maxDelayMs, SETTINGS.llm.retry.baseDelayMs * attempt);
 }
 async function sleep(ms) {
   if (!ms || ms <= 0) return;
@@ -82,7 +83,7 @@ const DEFAULT_STAGE2 = [
   "Yanıt YALNIZCA geçerli JSON: [{'id': <film_id>, '<alan>': <değer>}]"
 ].join("\n");
 
-function geminiMinGapMs(model) { return /lite/i.test(model) ? 4000 : 12000; }
+function geminiMinGapMs(model) { return /lite/i.test(model) ? SETTINGS.llm.gemini.liteMinGapMs : SETTINGS.llm.gemini.standardMinGapMs; }
 function geminiTryAcquire(model, keyIndex) {
   const k = `${model}|${keyIndex}`;
   const now = Date.now();
@@ -121,7 +122,7 @@ function orderGeminiModels(chain) {
   return result;
 }
 function orderGroqModels(chain, promptLen) {
-  const short = promptLen < 2500;
+  const short = promptLen < SETTINGS.llm.groq.shortPromptThresholdChars;
   const first = short ? ["openai/gpt-oss-20b"] : ["openai/gpt-oss-120b"];
   const second = short ? ["openai/gpt-oss-120b"] : ["openai/gpt-oss-20b"];
   const seen = new Set(), result = [];
@@ -234,7 +235,7 @@ async function callGeminiStreamGenerate(env, key, model, prompt, outerSignal) {
   // Bir model/yöntem çifti sağlayıcı tarafından desteklenmiyorsa HTTP hatası
   // üst seviyedeki model/yöntem fallback döngüsüne bırakılır.
   const url = `${GOOGLE_GENERATE}/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
-  const signals = [outerSignal, AbortSignal.timeout(25000)].filter(Boolean);
+  const signals = [outerSignal, AbortSignal.timeout(SETTINGS.llm.gemini.streamTimeoutMs)].filter(Boolean);
   const signal = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
   const res = await fetch(url, {
     method: "POST",
@@ -614,7 +615,7 @@ async function _callLLMWithFallbackInner(env, prompt, maxOutputTokens, useSearch
 export async function getPromptTemplate(env, key) {
   const cache = promptCache[key === "prompt_template.stage2" ? "stage2" : "stage1"];
   const now = Date.now();
-  if (now - cache.ts < 60000 && cache.template) return cache.template;
+  if (now - cache.ts < SETTINGS.llm.templateCacheTtlMs && cache.template) return cache.template;
   const fallback = key === "prompt_template.stage2" ? DEFAULT_STAGE2 : DEFAULT_STAGE1;
   if (!env.DB) return fallback;
   try {

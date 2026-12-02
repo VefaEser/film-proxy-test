@@ -1,16 +1,13 @@
-// cors.js — Github ve Vercel adresleri için merkezi CORS.
+import SETTINGS from "./settings.js";
+// cors.js — Test/canlı HF ve Vercel siteleri için merkezi CORS.
 // Cookie tabanlı oturumlarda wildcard kullanılmaz.
 
-const ALLOWED_ORIGINS = new Set([
-  // Test
-  "https://disfilm.github.io",
-  "https://film-proxy-test.vercel.app"
-]);
+const ALLOWED_ORIGINS = new Set(SETTINGS.cors.allowedOrigins);
 
 const BASE_CORS_HEADERS = {
-  "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type,Authorization",
-  "Access-Control-Max-Age": "86400",
+  "Access-Control-Allow-Methods": SETTINGS.cors.allowMethods.join(","),
+  "Access-Control-Allow-Headers": SETTINGS.cors.allowHeaders.join(","),
+  "Access-Control-Max-Age": String(SETTINGS.cors.maxAgeSeconds),
   "Vary": "Origin"
 };
 
@@ -20,7 +17,7 @@ export function corsHeaders(request) {
 
   if (ALLOWED_ORIGINS.has(origin)) {
     headers["Access-Control-Allow-Origin"] = origin;
-    headers["Access-Control-Allow-Credentials"] = "true";
+    if (SETTINGS.cors.credentials) if (SETTINGS.cors.credentials) headers["Access-Control-Allow-Credentials"] = "true";
   }
 
   return headers;

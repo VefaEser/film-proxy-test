@@ -1,7 +1,7 @@
-# KESTİK / disfilm
-## Film Keşif, Araştırma, Metadata Zenginleştirme ve Görsel Analiz Sistemi / discover films with advanced filters and ai
+# KESTİK
+## Film Keşif, Araştırma, Metadata Zenginleştirme ve Görsel Analiz Sistemi
 
-> **Belge amacı:** Bu README, `film-proxy-test` backend deposu ile ayrı `disfilm.github.io` frontend deposunda kod değişikliği yapacak geliştiricinin mimariyi, istek akışını, veri modelini, modül sınırlarını, dış servisleri, güvenlik kurallarını ve dağıtım süreçlerini anlayabilmesi için hazırlanmıştır.
+> **Belge amacı:** Bu README, `film-proxy-test` backend deposu ile ayrı `vefaeser.github.io` frontend deposunda kod değişikliği yapacak geliştiricinin mimariyi, istek akışını, veri modelini, modül sınırlarını, dış servisleri, güvenlik kurallarını ve dağıtım süreçlerini anlayabilmesi için hazırlanmıştır.
 >
 > **Ortam notu:** Bu belge test ortamını anlatır. Canlı ve test ortamlarının URL'leri, veritabanları, secret değerleri ve dağıtım hedefleri birbirine karıştırılmamalıdır. Secret değerleri hiçbir zaman bu belgeye veya kaynak koda yazılmaz.
 
@@ -13,12 +13,12 @@ Sistem iki ayrı kaynak kodu deposuna ayrılmıştır:
 
 | Katman | Depo | Sorumluluk |
 |---|---|---|
-| Backend | [disfilm/film-proxy-test](https://github.com/disfilm/film-proxy-test) | API, iş mantığı, dış servis çağrıları, kimlik doğrulama, Turso erişimi, araştırma ve analiz |
-| Frontend | [disfilm/disfilm.github.io](https://github.com/disfilm/disfilm.github.io) | Statik HTML/CSS/JavaScript arayüzü, filtre kontrolleri, arama akışı, film kartları ve kullanıcı arayüzleri |
+| Backend | [VefaEser/film-proxy-test](https://github.com/VefaEser/film-proxy-test) | API, iş mantığı, dış servis çağrıları, kimlik doğrulama, Turso erişimi, araştırma ve analiz |
+| Frontend | [VefaEser/vefaeser.github.io](https://github.com/VefaEser/vefaeser.github.io) | Statik HTML/CSS/JavaScript arayüzü, filtre kontrolleri, arama akışı, film kartları ve kullanıcı arayüzleri |
 
 Test backend adresi: `https://film-proxy-test.vercel.app`
 
-Frontend test arayüzü kaynak deposu: `https://github.com/disfilm/disfilm.github.io`  
+Frontend test arayüzü kaynak deposu: `https://github.com/VefaEser/vefaeser.github.io`  
 Frontend'in backend'e bağlandığı API adresi frontend JavaScript dosyalarında tanımlıdır; yeni ortam oluştururken tüm `API_BASE` tanımlarını birlikte kontrol edin.
 
 ### Temel mimari kararlar
@@ -40,7 +40,7 @@ Frontend'in backend'e bağlandığı API adresi frontend JavaScript dosyalarınd
 Kullanıcı / Tarayıcı
         |
         v
-disfilm.github.io (statik frontend)
+vefaeser.github.io (statik frontend)
         |
         | HTTPS / JSON / Cookie / SSE
         v
@@ -479,7 +479,7 @@ Bu liste kodda kullanılan değişken adlarını tanımlar; bütün servislerin 
 Frontend origin'i değişirse:
 
 1. Backend `cors.js` allowlist'ini güncelleyin.
-2. Vercel thumbnail handler'ının ayrı CORS allowlist'ini de kontrol edin.
+2. Vercel thumbnail handler `api/worker.js` de aynı `settings.js` allowlist'ini kullanır.
 3. Cookie `SameSite`, `Secure`, `HttpOnly`, credentials ve frontend `fetch(..., { credentials: ... })` davranışını test edin.
 4. Yeni origin'i test ve canlı listelerine yanlışlıkla karıştırmayın.
 
@@ -489,7 +489,11 @@ Body boyutu, metin uzunluğu, CSV boyutu, sayfa boyutu, resim host allowlist'i, 
 
 ## 13. Yapılandırma: ayar, algoritma ve taksonomi ayrımı
 
-Projede yapılandırılabilir değerler farklı modüllerde tanımlanmıştır. Henüz bütün sabitlerin tek bir `settings.js`/`options.js` merkezine bağlandığını varsaymayın. Kaynak kodunda gerçek kullanım noktasını arayın.
+Backend çalışma ayarlarının merkezi kaynağı kök dizindeki `settings.js`, tarayıcı arayüzü ayarlarının merkezi kaynağı frontend deposundaki `options.js` dosyasıdır. Backend ES Modules kullanır ve modüller `import SETTINGS from "./settings.js"` ile ayarları alır. Vercel giriş dosyası `api/worker.js`, kök ayar dosyasını `../settings.js` yoluyla kullanır. Frontend `index.html`, `options.js` dosyasını diğer `defer` scriptlerinden önce yükler; ardından `window.FILM_OPTIONS` kullanılabilir.
+
+Merkezi ayarları kullanan başlıca backend modülleri: `auth.js`, `cors.js`, `social.js`, `llm.js`, `research.js`, `sources.js`, `fields.config.js`, `visual-analysis.js`, `crawlora-images.js`, `db.js`, `users.js`, `filters.js`, `pagination.js`, `index.js` ve `api/worker.js`. Frontend tarafında `app-defs.js`, `app-render.js`, `app-ms.js`, `diagnostics.js`, `user-ui1.js`, `user-ui2.js` ve `options.js` merkezi seçenekleri kullanır.
+
+Bu entegrasyon, bütün sayısal sabitlerin ve algoritmik eşiklerin otomatik olarak ayara taşındığı anlamına gelmez. Yeni bir ayar eklerken hem tanım dosyasını hem de gerçek kullanım yerlerini güncelleyin; yalnızca config içine yeni anahtar eklemek davranışı değiştirmez. API anahtarları, parolalar, token'lar ve DB kimlik bilgileri `settings.js`/`options.js` içine konulmaz; Vercel environment variables içinde tutulur.
 
 Ayarları üç sınıfta değerlendirin:
 
@@ -579,7 +583,7 @@ Backend değişikliklerinin Vercel'e ulaşması için GitHub bağlantısı ve il
 
 ### 15.2. Frontend
 
-Frontend'in kaynak deposu `disfilm.github.io`'dur. HTML, CSS ve JS değişiklikleri bu depoda yapılır. Frontend'deki API adresi test backend'i göstermelidir; canlıya geçişte API URL ve CORS origin listeleri birlikte değiştirilmelidir.
+Frontend'in kaynak deposu `vefaeser.github.io`'dur. HTML, CSS ve JS değişiklikleri bu depoda yapılır. Frontend'deki API adresi test backend'i göstermelidir; canlıya geçişte API URL ve CORS origin listeleri birlikte değiştirilmelidir.
 
 ### 15.3. Cloudflare Cron
 

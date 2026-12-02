@@ -25,7 +25,10 @@ const SETTINGS = {
 
   cors: {
     allowedOrigins: [
-      "https://disfilm.github.io",
+      "https://vefaeser-kestik.static.hf.space",
+      "https://film-proxy.vercel.app",
+      "https://vefaeser.github.io",
+      "https://vefaeser-kestiktest.static.hf.space",
       "https://film-proxy-test.vercel.app",
     ],
     allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
@@ -177,7 +180,7 @@ const SETTINGS = {
       wikidataBatchRows: 300,
     },
 
-    userAgent: "FilmKesifMotoru/1.0 (https://github.com/disfilm/film-proxy-test; contact:vefaeser@ornitonerenk.com)",
+    userAgent: "FilmKesifMotoru/1.0 (https://github.com/VefaEser/film-proxy; contact:vefaeser@ornitonerenk.com)",
   },
 
   cache: {
@@ -210,7 +213,7 @@ const SETTINGS = {
   },
 
   subtitles: {
-    minimumTextChars: 100,
+    minimumTextChars: 500,
     charsPerMinuteAt100Percent: 1000,
     archiveMaxBytes: 25 * 1024 * 1024,
     textMaxBytes: 20 * 1024 * 1024,
@@ -250,7 +253,7 @@ const SETTINGS = {
     filterDefaults: { minImdbVotes: 100 },
     request: {
       // Backend safety caps; frontend values cannot override these.
-      maxBodyBytes: 8 * 1024 * 1024,
+      maxBodyBytes: 20 * 1024 * 1024,
       maxBatchItems: 100,
     },
   },

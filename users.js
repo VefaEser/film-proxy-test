@@ -2,13 +2,14 @@
 import { getCurrentUserWithAdminBridge } from "./auth.js";
 import { handleMovieDetails } from "./research.js";
 import { evaluateFilters } from "./filters.js";
+import SETTINGS from "./settings.js";
 
 const CORS = { "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS", "Access-Control-Allow-Headers": "Content-Type,Authorization" };
 function jsonRes(data, status = 200) { return new Response(JSON.stringify(data), { status, headers: { ...CORS, "Content-Type": "application/json; charset=utf-8" } }); }
 function jsonErr(msg, status = 500) { return jsonRes({ error: String(msg) }, status); }
 function safeJSON(t, fb = null) { try { return JSON.parse(t); } catch { return fb; } }
 
-const RATING_STATS_CACHE_TTL_MS = 60 * 1000;
+const RATING_STATS_CACHE_TTL_MS = SETTINGS.cache.userRatingStats.ttlMs;
 const ratingStatsCache = new Map();
 function ratingStatsCacheGet(key) { const e = ratingStatsCache.get(key); if (!e) return null; if (Date.now() - e.ts > RATING_STATS_CACHE_TTL_MS) { ratingStatsCache.delete(key); return null; } return e.data; }
 function ratingStatsCacheSet(key, data) { ratingStatsCache.set(key, { ts: Date.now(), data }); }

@@ -2,16 +2,17 @@
 // Faz 3: CORS temizlendi + /contact-admin IP bazlı rate limit
 // Faz 6: /social/messages POST → kullanıcı başına saatte 20 mesaj limiti (spam engelleme)
 import { getCurrentUserWithAdminBridge } from "./auth.js";
+import SETTINGS from "./settings.js";
 
-const CORS = { "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS", "Access-Control-Allow-Headers": "Content-Type,Authorization" };
+const CORS = { "Access-Control-Allow-Methods": SETTINGS.cors.allowMethods.join(","), "Access-Control-Allow-Headers": SETTINGS.cors.allowHeaders.join(",") };
 function jsonRes(data, status = 200) { return new Response(JSON.stringify(data), { status, headers: { ...CORS, "Content-Type": "application/json; charset=utf-8" } }); }
 function jsonErr(msg, status = 500) { return jsonRes({ error: String(msg) }, status); }
 function safeJSON(t, fb = null) { try { return JSON.parse(t); } catch { return fb; } }
 
-const CONTACT_ADMIN_WINDOW_SEC = 3600;
-const CONTACT_ADMIN_MAX_PER_WINDOW = 5;
-const MESSAGES_WINDOW_SEC = 3600;
-const MESSAGES_MAX_PER_WINDOW = 20;
+const CONTACT_ADMIN_WINDOW_SEC = SETTINGS.social.contactAdminRateLimit.windowSeconds;
+const CONTACT_ADMIN_MAX_PER_WINDOW = SETTINGS.social.contactAdminRateLimit.maxRequests;
+const MESSAGES_WINDOW_SEC = SETTINGS.social.messagesRateLimit.windowSeconds;
+const MESSAGES_MAX_PER_WINDOW = SETTINGS.social.messagesRateLimit.maxRequests;
 
 export async function handleSocial(request, env, ctx) {
   if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
