@@ -1408,7 +1408,7 @@ export async function handleResearchStream(env, body, controller, signal) {
                 context,
                 stage1UseSearch,
                 signal,
-                { movie_id: chunk[0].movieId, aiInstructionLength: aiInstruction.length }
+                { movie_id: chunk[0].movieId, aiInstruction, aiInstructionLength: aiInstruction.length }
               );
 
               for (const p of chunk) {
