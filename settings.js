@@ -25,10 +25,7 @@ const SETTINGS = {
 
   cors: {
     allowedOrigins: [
-      "https://vefaeser-kestik.static.hf.space",
-      "https://film-proxy.vercel.app",
-      "https://vefaeser.github.io",
-      "https://vefaeser-kestiktest.static.hf.space",
+      "https://disfilm.github.io",
       "https://film-proxy-test.vercel.app",
     ],
     allowMethods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
@@ -180,7 +177,7 @@ const SETTINGS = {
       wikidataBatchRows: 300,
     },
 
-    userAgent: "FilmKesifMotoru/1.0 (https://github.com/VefaEser/film-proxy; contact:vefaeser@ornitonerenk.com)",
+    userAgent: "FilmKesifMotoru/1.0 (https://github.com/disfilm/film-proxy-test; contact:vefaeser@ornitonerenk.com)",
   },
 
   cache: {
