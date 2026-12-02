@@ -10,5 +10,8 @@
   },
   "engines": {
     "node": ">=22"
+  },
+  "scripts": {
+    "test:regressions": "node --test tests/regression-reviewed.test.mjs"
   }
 }

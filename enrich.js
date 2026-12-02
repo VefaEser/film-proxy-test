@@ -190,7 +190,14 @@ export function sanitizePeopleField(val) {
 
 
 export async function enrichCustomStreaming(env, movie, platformNames, useAI, outerSignal) {
-  const platforms = [...new Set((Array.isArray(platformNames) ? platformNames : []).map(x => String(x || "").trim()).filter(Boolean))];
+  const platformMap = new Map();
+  for (const raw of (Array.isArray(platformNames) ? platformNames : [])) {
+    const name = String(raw || "").trim();
+    if (name.length < 2) continue;
+    const key = name.toLocaleLowerCase("tr");
+    if (!platformMap.has(key)) platformMap.set(key, name);
+  }
+  const platforms = [...platformMap.values()];
   if (!platforms.length) return [];
   const original = movie.original_title || movie.title || "";
   const localized = movie.title || original;

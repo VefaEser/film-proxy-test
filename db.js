@@ -961,6 +961,7 @@ export function isBadDetailArray(val) {
 export function findStaleFields(profile, fieldRows, forceRefresh) {
   const now = Math.floor(Date.now() / 1000);
   const fetched = new Map(fieldRows.map(row => [row.field, Number(row.fetched_at)]));
+  const sourceByField = new Map(fieldRows.map(row => [row.field, String(row.source || "")]));
   const stale = [];
 
   const detailFields = new Set([
@@ -1004,6 +1005,13 @@ export function findStaleFields(profile, fieldRows, forceRefresh) {
       isBadDetailArray(raw);
 
     if (!hasValue || badData) {
+      stale.push(field);
+      continue;
+    }
+
+    // v7 altyazı metriği karakter/süre hesabıdır. Eski zaman-aralığı
+    // kapsama sonuçları bir kez yenilensin; yeni kaynak etiketi tekrar yenilemez.
+    if (field === "dialogue_density_subtitle" && !sourceByField.get(field)?.startsWith("subtitles-v7:")) {
       stale.push(field);
       continue;
     }

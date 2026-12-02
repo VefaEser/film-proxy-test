@@ -497,9 +497,13 @@ export async function handleResearchStream(env, body, controller, signal) {
       const existing = profilesMap.get(movieId);
       const fieldRows = fieldsMap.get(movieId) || [];
       const profile = { ...(existing?.data || {}) };
+      let adultFlagChanged = false;
 
-      if (typeof profile.adult !== "boolean" && typeof movie.adult === "boolean") {
+      // TMDB adayındaki adult alanı güncel ve otoritatiftir. Eski profildeki
+      // hatalı true/false değerinin yeni aramada sonucu ters çevirmesine izin verme.
+      if (typeof movie.adult === "boolean" && profile.adult !== movie.adult) {
         profile.adult = movie.adult;
+        adultFlagChanged = true;
       }
 
       if (!profile.vote_average && movie.vote_average != null) {
@@ -586,7 +590,7 @@ export async function handleResearchStream(env, body, controller, signal) {
         staleDeterministic: [],
         filmmap: null,
         metatakeLocations: null,
-        dirty: false,
+        dirty: adultFlagChanged,
         sourceErrors: []
       });
     }
@@ -711,7 +715,7 @@ export async function handleResearchStream(env, body, controller, signal) {
 
       const forced = new Set(p.staleDeterministic);
 
-      if (filters.adult != null && typeof p.profile.adult !== "boolean") {
+      if (filters.adult != null && typeof p.movie.adult !== "boolean") {
         forced.add("adult");
       }
 
@@ -756,6 +760,10 @@ export async function handleResearchStream(env, body, controller, signal) {
       }
 
       p.staleDeterministic = [...forced];
+      if (p.staleDeterministic.includes("dialogue_density_subtitle")) {
+        p.profile.dialogue_density_subtitle = null;
+        p.dirty = true;
+      }
     }
 
     const ENRICH_CONCURRENCY = 4;
@@ -845,7 +853,7 @@ export async function handleResearchStream(env, body, controller, signal) {
 
     if (filters.dialogueDensityMin != null || forceAll) {
       const subtitleTargets = prepared.filter(
-        p => forceAll || p.profile.dialogue_density == null || !settings.useAI
+        p => forceAll || p.profile.dialogue_density_subtitle == null
       );
 
       if (subtitleTargets.length) {
@@ -853,7 +861,13 @@ export async function handleResearchStream(env, body, controller, signal) {
 
         await Promise.all(subtitleTargets.slice(0, 5).map(async p => {
           try {
-            const r = await fetchSubtitleDensity(env, p.movie, signal);
+            const subtitleMovie = {
+              ...p.movie,
+              runtime: Number(p.profile.runtime) > 0 ? p.profile.runtime : (p.movie.runtime ?? p.profile.runtime),
+              imdb_id: p.profile.imdb_id || p.profile.imdbID || p.movie.imdb_id || p.movie.imdbID,
+              imdbID: p.profile.imdbID || p.profile.imdb_id || p.movie.imdbID || p.movie.imdb_id
+            };
+            const r = await fetchSubtitleDensity(env, subtitleMovie, signal);
 
             if (r && r.density != null) {
               p.profile.dialogue_density_subtitle = r.density;
@@ -862,7 +876,7 @@ export async function handleResearchStream(env, body, controller, signal) {
               subFields.push({
                 movieId: p.movieId,
                 field: "dialogue_density_subtitle",
-                source: r.source || "subtitles",
+                source: `subtitles-v7:${r.source || "unknown"}`,
                 confidence: CONFIDENCE.SUBTITLES
               });
             }
@@ -1135,8 +1149,7 @@ export async function handleResearchStream(env, body, controller, signal) {
 
     const useStage1 =
       settings.useAI &&
-      (hasSemanticFilters(filters) || hasUnresolvedKeywords) &&
-      !useStage2b;
+      (hasSemanticFilters(filters) || hasUnresolvedKeywords || !!aiInstruction);
 
     const stage1UseSearch = settings.useWebResearch;
 
@@ -1302,7 +1315,11 @@ export async function handleResearchStream(env, body, controller, signal) {
           }
         }
       }
-    } else if (useStage1 && afterLocal.length) {
+    }
+
+    // Semantik filtreler ve kullanıcı talimatı, oran/detay alanları da
+    // üretiliyor olsa bile ayrı bir sınıflandırma aşamasında değerlendirilir.
+    if (useStage1 && afterLocal.length) {
       send({
         type: "step",
         index: 0,
@@ -1355,7 +1372,9 @@ export async function handleResearchStream(env, body, controller, signal) {
 
         try {
           const configAll = await getAllConfig(env);
-          const sentence = buildFilterSentence(filters);
+          const baseSentence = buildFilterSentence(filters);
+          const sentence = [baseSentence, aiInstruction ? `Kullanıcının özel talimatına göre değerlendir: ${aiInstruction}` : ""]
+            .filter(Boolean).join("\n");
           const baseContext = buildFilterContext(filters, configAll);
           const context = aiInstruction ? `${baseContext}\n\nKULLANICININ YAPAY ZEKAYA ÖZEL TALİMATI (en fazla 300 karakter):\n${aiInstruction}\nBu talimatı filtrelerle çelişmediği sürece dikkate al; doğrulanmamış bilgi uydurma.` : baseContext;
           const batchSize = Math.min(5, cacheMisses.length);
@@ -1609,6 +1628,8 @@ export async function handleMovieDetails(env, body, signal) {
   const existing = await getProfileRow(env, movieId);
   const fieldRows = await getFieldRows(env, movieId);
   const profile = existing?.data || {};
+  const adultFlagChanged = typeof movie.adult === "boolean" && profile.adult !== movie.adult;
+  if (adultFlagChanged) profile.adult = movie.adult;
 
   if (!profile.vote_average && movie.vote_average != null) {
     profile.vote_average = movie.vote_average;
@@ -1696,7 +1717,7 @@ export async function handleMovieDetails(env, body, signal) {
     mt = mtRes || mt;
   }
 
-  let dirty = false;
+  let dirty = adultFlagChanged;
 
   if (
     filmmapLocationsList?.length &&
@@ -1762,6 +1783,10 @@ export async function handleMovieDetails(env, body, signal) {
   const staleDet = stale.filter(
     f => FIELD_DEFS[f]?.source !== "llm"
   );
+  if (stale.includes("dialogue_density_subtitle") && profile.dialogue_density_subtitle != null) {
+    profile.dialogue_density_subtitle = null;
+    dirty = true;
+  }
 
   const staleLLM = stale.filter(
     f => FIELD_DEFS[f]?.source === "llm"
@@ -1954,11 +1979,13 @@ export async function handleMovieDetails(env, body, signal) {
     let subtitleResult = null;
 
     try {
-      subtitleResult = await fetchSubtitleDensity(
-        env,
-        movie,
-        signal
-      );
+      const subtitleMovie = {
+        ...movie,
+        runtime: Number(profile.runtime) > 0 ? profile.runtime : (movie.runtime ?? profile.runtime),
+        imdb_id: profile.imdb_id || profile.imdbID || movie.imdb_id || movie.imdbID,
+        imdbID: profile.imdbID || profile.imdb_id || movie.imdbID || movie.imdb_id
+      };
+      subtitleResult = await fetchSubtitleDensity(env, subtitleMovie, signal);
     } catch (e) {
       console.warn("subtitle details source fail:", e.message);
 
@@ -1979,7 +2006,7 @@ export async function handleMovieDetails(env, body, signal) {
         ["dialogue_density_subtitle"],
         {
           dialogue_density_subtitle:
-            subtitleResult.source || "subtitles"
+            `subtitles-v7:${subtitleResult.source || "unknown"}`
         },
         {
           dialogue_density_subtitle: CONFIDENCE.SUBTITLES
