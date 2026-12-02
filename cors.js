@@ -1,14 +1,9 @@
-// cors.js — Test/canlı HF ve Vercel siteleri için merkezi CORS.
+// cors.js — Github ve Vercel adresleri için merkezi CORS.
 // Cookie tabanlı oturumlarda wildcard kullanılmaz.
 
 const ALLOWED_ORIGINS = new Set([
-  // Canlı
-  "https://vefaeser-kestik.static.hf.space",
-  "https://film-proxy.vercel.app",
-
   // Test
-  "https://vefaeser.github.io",
-  "https://vefaeser-kestiktest.static.hf.space",
+  "https://disfilm.github.io",
   "https://film-proxy-test.vercel.app"
 ]);
 
