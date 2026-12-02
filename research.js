@@ -177,12 +177,18 @@ async function classifyBatch(
     overview: (m.overview || "").slice(0, 300)
   }));
 
+  const aiInstruction = String(context.aiInstruction || "").trim().slice(0, 300);
   const template = await getPromptTemplate(env, "prompt_template.stage1");
 
-  const prompt = template
+  let prompt = template
     .replace(/\{\{FILTER_SENTENCE\}\}/g, filterSentence)
     .replace(/\{\{FILTER_CONTEXT\}\}/g, filterContext || "(bağlam yok)")
     .replace(/\{\{MOVIES\}\}/g, JSON.stringify(payload));
+  // Kullanıcının özel AI talimatını stage1 prompt'una ekle; aksi halde
+  // arama sırasında AI rastgele film döndürür.
+  if (aiInstruction) {
+    prompt += `\n\nKULLANICININ YAPAY ZEKAYA ÖZEL TALİMATI (en fazla 300 karakter):\n${aiInstruction}\nBu talimatı filtrelerle çelişmediği sürece dikkate al; doğrulanmamış bilgi uydurma.`;
+  }
 
   const raw = await callLLMWithFallback(
     env,
