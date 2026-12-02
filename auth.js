@@ -17,15 +17,10 @@ const CORS = {
   "Access-Control-Allow-Headers": "Content-Type,Authorization"
 };
 
-// Test, canlı HF ve Vercel alan adları açıkça izinlidir.
+// Test ve Vercel alan adları açıkça izinlidir.
 const ALLOWED_ORIGINS = new Set([
-  // Canlı
-  "https://vefaeser-kestik.static.hf.space",
-  "https://film-proxy.vercel.app",
-
   // Test
-  "https://vefaeser.github.io",
-  "https://vefaeser-kestiktest.static.hf.space",
+  "https://disfilm.github.io",
   "https://film-proxy-test.vercel.app"
 ]);
 
