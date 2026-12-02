@@ -270,44 +270,66 @@ export async function metatakeExtended(env, movie, outerSignal) {
 
 
 function getRuntimeMinutes(movie = {}) {
-  const value = movie.runtime ?? movie.runtime_minutes ?? movie.Runtime;
+  const candidates = [movie.runtime, movie.runtime_minutes, movie.Runtime];
 
-  if (typeof value === "number") {
-    return Number.isFinite(value) && value > 0 ? value : 0;
+  for (const value of candidates) {
+    if (typeof value === "number") {
+      if (Number.isFinite(value) && value > 0) return value;
+      continue;
+    }
+
+    const text = String(value ?? "").trim().toLowerCase();
+    if (!text) continue;
+
+    // 1h 50m, 1 hour 50 minutes
+    let match = text.match(/^(\d+(?:[.,]\d+)?)\s*h(?:ours?)?\s*(\d+(?:[.,]\d+)?)?\s*m?(?:in(?:ute)?s?)?$/i);
+    if (match) {
+      const hours = Number(match[1].replace(",", "."));
+      const minutes = Number((match[2] || "0").replace(",", "."));
+      const total = hours * 60 + minutes;
+      if (Number.isFinite(total) && total > 0) return total;
+      continue;
+    }
+
+    // 110 min, 110 minutes
+    match = text.match(/^(\d+(?:[.,]\d+)?)\s*(?:min|mins|minute|minutes)$/i);
+    if (match) {
+      const minutes = Number(match[1].replace(",", "."));
+      if (Number.isFinite(minutes) && minutes > 0) return minutes;
+      continue;
+    }
+
+    // 1:50 biçimi
+    match = text.match(/^(\d{1,3}):(\d{1,2})$/);
+    if (match) {
+      const total = Number(match[1]) * 60 + Number(match[2]);
+      if (Number.isFinite(total) && total > 0) return total;
+      continue;
+    }
+
+    // Sadece sayısal dakika
+    const numeric = Number(text.replace(",", "."));
+    if (Number.isFinite(numeric) && numeric > 0) return numeric;
   }
 
-  const text = String(value || "").trim().toLowerCase();
-  if (!text) return 0;
-
-  // 1h 50m, 1 hour 50 minutes
-  let match = text.match(/^(\d+(?:[.,]\d+)?)\s*h(?:ours?)?\s*(\d+(?:[.,]\d+)?)?\s*m?(?:in(?:ute)?s?)?$/i);
-  if (match) {
-    const hours = Number(match[1].replace(",", "."));
-    const minutes = Number((match[2] || "0").replace(",", "."));
-    const total = hours * 60 + minutes;
-    return Number.isFinite(total) && total > 0 ? total : 0;
-  }
-
-  // 110 min, 110 minutes
-  match = text.match(/^(\d+(?:[.,]\d+)?)\s*(?:min|mins|minute|minutes)$/i);
-  if (match) {
-    const minutes = Number(match[1].replace(",", "."));
-    return Number.isFinite(minutes) && minutes > 0 ? minutes : 0;
-  }
-
-  // 1:50 biçimi
-  match = text.match(/^(\d{1,3}):(\d{1,2})$/);
-  if (match) {
-    const total = Number(match[1]) * 60 + Number(match[2]);
-    return total > 0 ? total : 0;
-  }
-
-  // Sadece sayısal dakika
-  const numeric = Number(text.replace(",", "."));
-  return Number.isFinite(numeric) && numeric > 0 ? numeric : 0;
+  return 0;
 }
 
+function getImdbId(movie = {}) {
+  const candidates = [
+    movie.imdbID,
+    movie.imdb_id,
+    movie.imdb?.id,
+    movie.external_ids?.imdb_id
+  ];
 
+  for (const value of candidates) {
+    const id = String(value || "").trim().replace(/^tt/i, "");
+    if (/^\d{5,12}$/.test(id)) return id;
+  }
+
+  return "";
+}
 
 
 async function readSubtitlePlainText(response) {
@@ -856,9 +878,9 @@ async function readSubtitlePlainText(response) {
     return null;
   }
 }
-async function opensubtitlesDensity(env, movie, outerSignal) { if (!env.OPENSUBTITLES_API_KEY) return null; const imdbId = String(movie.imdbID || movie.imdb_id || "").replace(/^tt/, ""); const runtime = getRuntimeMinutes(movie); if (!imdbId || !runtime) return null; try { const base = "https://api.opensubtitles.com/api/v1"; const headers = { "Api-Key": env.OPENSUBTITLES_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`${base}/subtitles?imdb_id=${encodeURIComponent(imdbId)}&languages=en`, { headers }, "OpenSubtitles search", 15000, outerSignal); const items = Array.isArray(search?.data) ? search.data : []; if (!items.length) return null; items.sort((a, b) => Number((b.attributes?.download_count) || 0) - Number((a.attributes?.download_count) || 0)); const fileId = items[0]?.attributes?.files?.[0]?.file_id; if (!fileId) return null; if (!env.OPENSUBTITLES_USERNAME || !env.OPENSUBTITLES_PASSWORD) return null; const login = await fetchJSON(`${base}/login`, { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ username: env.OPENSUBTITLES_USERNAME, password: env.OPENSUBTITLES_PASSWORD }) }, "OpenSubtitles login", 10000, outerSignal); const token = login?.token; if (!token) return null; const dl = await fetchJSON(`${base}/download`, { method: "POST", headers: { ...headers, "Content-Type": "application/json", "Authorization": `Bearer ${token}` }, body: JSON.stringify({ file_id: fileId }) }, "OpenSubtitles download", 15000, outerSignal); const link = dl?.link; if (!link) return null; const subRes = await fetch(link, { signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const plain = await readSubtitlePlainText(subRes); if (!plain) return null; const chars = plain.length; if (chars < 100) return null; const density = Math.max(0, Math.min(100, (chars / runtime) / 10)); return { density, chars, runtime, source: "opensubtitles" }; } catch (e) { console.warn("opensubtitles:", e.message); return null; } }
-async function subsourceDensity(env, movie, outerSignal) { if (!env.SUBSOURCE_API_KEY) return null; const imdbId = String(movie.imdbID || movie.imdb_id || "").replace(/^tt/, ""); const runtime = getRuntimeMinutes(movie); if (!imdbId || !runtime) return null; try { const headers = { "X-API-Key": env.SUBSOURCE_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`https://api.subsource.net/api/v1/search?imdb=${encodeURIComponent(imdbId)}&language=en`, { headers }, "SubSource search", 15000, outerSignal); const items = Array.isArray(search?.subtitles) ? search.subtitles : (Array.isArray(search?.data) ? search.data : []); if (!items.length) return null; const best = items[0]; const downloadUrl = best?.download_url || best?.url; if (!downloadUrl) return null; const subRes = await fetch(downloadUrl, { headers, signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const plain = await readSubtitlePlainText(subRes); if (!plain) return null; const chars = plain.length; if (chars < 100) return null; const density = Math.max(0, Math.min(100, (chars / runtime) / 10)); return { density, chars, runtime, source: "subsource" }; } catch (e) { console.warn("subsource:", e.message); return null; } }
-async function subdlDensity(env, movie, outerSignal) { if (!env.SUBDL_API_KEY) return null; const imdbId = String(movie.imdbID || movie.imdb_id || "").replace(/^tt/, ""); const runtime = getRuntimeMinutes(movie); if (!imdbId || !runtime) return null; try { const headers = { "api_key": env.SUBDL_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`https://api.subdl.com/api/v1/subtitles?api_key=${encodeURIComponent(env.SUBDL_API_KEY)}&imdb_id=${encodeURIComponent(imdbId)}&languages=EN`, { headers }, "SubDL search", 15000, outerSignal); const items = Array.isArray(search?.subtitles) ? search.subtitles : (Array.isArray(search?.data) ? search.data : []); if (!items.length) return null; const best = items[0]; const link = best?.url || best?.download_url; if (!link) return null; const fullUrl = link.startsWith("http") ? link : `https://dl.subdl.com${link}`; const subRes = await fetch(fullUrl, { signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const plain = await readSubtitlePlainText(subRes); if (!plain) return null; const chars = plain.length; if (chars < 100) return null; const density = Math.max(0, Math.min(100, (chars / runtime) / 10)); return { density, chars, runtime, source: "subdl" }; } catch (e) { console.warn("subdl:", e.message); return null; } }
+async function opensubtitlesDensity(env, movie, outerSignal) { if (!env.OPENSUBTITLES_API_KEY) return null; const imdbId = getImdbId(movie); const runtime = getRuntimeMinutes(movie); if (!imdbId || !runtime) return null; try { const base = "https://api.opensubtitles.com/api/v1"; const headers = { "Api-Key": env.OPENSUBTITLES_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`${base}/subtitles?imdb_id=${encodeURIComponent(imdbId)}&languages=en`, { headers }, "OpenSubtitles search", 15000, outerSignal); const items = Array.isArray(search?.data) ? search.data : []; if (!items.length) return null; items.sort((a, b) => Number((b.attributes?.download_count) || 0) - Number((a.attributes?.download_count) || 0)); const fileId = items[0]?.attributes?.files?.[0]?.file_id; if (!fileId) return null; if (!env.OPENSUBTITLES_USERNAME || !env.OPENSUBTITLES_PASSWORD) return null; const login = await fetchJSON(`${base}/login`, { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify({ username: env.OPENSUBTITLES_USERNAME, password: env.OPENSUBTITLES_PASSWORD }) }, "OpenSubtitles login", 10000, outerSignal); const token = login?.token; if (!token) return null; const dl = await fetchJSON(`${base}/download`, { method: "POST", headers: { ...headers, "Content-Type": "application/json", "Authorization": `Bearer ${token}` }, body: JSON.stringify({ file_id: fileId }) }, "OpenSubtitles download", 15000, outerSignal); const link = dl?.link; if (!link) return null; const subRes = await fetch(link, { signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const plain = await readSubtitlePlainText(subRes); if (!plain) return null; const chars = plain.length; if (chars < 100) return null; const density = Math.max(0, Math.min(100, (chars / runtime) / 10)); return { density, chars, runtime, source: "opensubtitles" }; } catch (e) { console.warn("opensubtitles:", e.message); return null; } }
+async function subsourceDensity(env, movie, outerSignal) { if (!env.SUBSOURCE_API_KEY) return null; const imdbId = getImdbId(movie); const runtime = getRuntimeMinutes(movie); if (!imdbId || !runtime) return null; try { const headers = { "X-API-Key": env.SUBSOURCE_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`https://api.subsource.net/api/v1/search?imdb=${encodeURIComponent(imdbId)}&language=en`, { headers }, "SubSource search", 15000, outerSignal); const items = Array.isArray(search?.subtitles) ? search.subtitles : (Array.isArray(search?.data) ? search.data : []); if (!items.length) return null; const best = items[0]; const downloadUrl = best?.download_url || best?.url; if (!downloadUrl) return null; const subRes = await fetch(downloadUrl, { headers, signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const plain = await readSubtitlePlainText(subRes); if (!plain) return null; const chars = plain.length; if (chars < 100) return null; const density = Math.max(0, Math.min(100, (chars / runtime) / 10)); return { density, chars, runtime, source: "subsource" }; } catch (e) { console.warn("subsource:", e.message); return null; } }
+async function subdlDensity(env, movie, outerSignal) { if (!env.SUBDL_API_KEY) return null; const imdbId = getImdbId(movie); const runtime = getRuntimeMinutes(movie); if (!imdbId || !runtime) return null; try { const headers = { "api_key": env.SUBDL_API_KEY, "User-Agent": USER_AGENT, "Accept": "application/json" }; const search = await fetchJSON(`https://api.subdl.com/api/v1/subtitles?api_key=${encodeURIComponent(env.SUBDL_API_KEY)}&imdb_id=${encodeURIComponent(imdbId)}&languages=EN`, { headers }, "SubDL search", 15000, outerSignal); const items = Array.isArray(search?.subtitles) ? search.subtitles : (Array.isArray(search?.data) ? search.data : []); if (!items.length) return null; const best = items[0]; const link = best?.url || best?.download_url; if (!link) return null; const fullUrl = link.startsWith("http") ? link : `https://dl.subdl.com${link}`; const subRes = await fetch(fullUrl, { signal: AbortSignal.any ? AbortSignal.any([outerSignal, AbortSignal.timeout(15000)].filter(Boolean)) : undefined }); if (!subRes.ok) return null; const plain = await readSubtitlePlainText(subRes); if (!plain) return null; const chars = plain.length; if (chars < 100) return null; const density = Math.max(0, Math.min(100, (chars / runtime) / 10)); return { density, chars, runtime, source: "subdl" }; } catch (e) { console.warn("subdl:", e.message); return null; } }
 export async function fetchSubtitleDensity(env, movie, outerSignal) {
   const sources = [
     ["subsource", subsourceDensity],

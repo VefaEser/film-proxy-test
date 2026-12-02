@@ -412,7 +412,14 @@ function filmingNamesFromFilmmap(locations) {
   return out;
 }
 
+function normalizeAiInstruction(body) {
+  return typeof body?.aiInstruction === "string"
+    ? body.aiInstruction.trim().slice(0, 300)
+    : "";
+}
+
 export async function handleResearchStream(env, body, controller, signal) {
+  const aiInstruction = normalizeAiInstruction(body);
   const enc = new TextEncoder();
 
   const send = obj => {
@@ -421,7 +428,6 @@ export async function handleResearchStream(env, body, controller, signal) {
 
   try {
     const filters = body.filters || {};
-    const aiInstruction = typeof body.aiInstruction === "string" ? body.aiInstruction.trim().slice(0, 300) : "";
 
     const needFilmMap = !!(
       filters.filming_locations?.include?.length ||
@@ -1622,7 +1628,7 @@ export async function handleMovieDetails(env, body, signal) {
 
   const forceAll = body.forceAll === true;
   const forceTaxonomy = body.forceTaxonomy === true;
-  const aiInstruction = typeof body.aiInstruction === "string" ? body.aiInstruction.trim().slice(0, 300) : "";
+  const aiInstruction = normalizeAiInstruction(body);
   const movieId = movieKey(movie);
 
   const existing = await getProfileRow(env, movieId);
