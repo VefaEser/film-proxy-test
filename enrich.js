@@ -64,6 +64,31 @@ export async function enrichClassic(env, movie, staleFields, outerSignal) {
 
       if (need.has("runtime")) { updates.runtime = Number(detail.runtime) || null; covered.add("runtime"); }
       if (need.has("adult")) { updates.adult = typeof detail.adult === "boolean" ? detail.adult : null; covered.add("adult"); }
+      if (need.has("related_films") || need.has("related_films_detail")) {
+        const recs = Array.isArray(detail.recommendations?.results) ? detail.recommendations.results : [];
+        const sims = Array.isArray(detail.similar?.results) ? detail.similar.results : [];
+        const seen = new Set();
+        const related = [];
+        for (const raw of [...recs, ...sims]) {
+          const title = String(raw?.title || raw?.original_title || "").trim();
+          if (!title) continue;
+          const key = title.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          related.push({
+            title,
+            year: raw?.release_date ? Number(String(raw.release_date).slice(0, 4)) : null,
+            tmdb_id: raw?.id ?? null
+          });
+          if (related.length >= 10) break;
+        }
+        if (related.length) {
+          updates.related_films = related;
+          updates.related_films_detail = related;
+          covered.add("related_films");
+          covered.add("related_films_detail");
+        }
+        }
       if (need.has("budget")) { updates.budget = Number(detail.budget) > 0 ? Number(detail.budget) : null; covered.add("budget"); }
       if (need.has("revenue")) { updates.revenue = Number(detail.revenue) > 0 ? Number(detail.revenue) : null; covered.add("revenue"); }
       if (need.has("watch_providers")) {
