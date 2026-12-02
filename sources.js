@@ -910,10 +910,14 @@ export async function fetchSubtitleDensity(env, movie, outerSignal) {
   if (!valid.length) return null;
 
   const average = valid.reduce((sum, item) => sum + item.density, 0) / valid.length;
+  // Farklı kaynaklardan gelen altyazılar farklı uzunlukta olabilir; ortalama
+  // almak yerine en yüksek yoğunluğu kullan. Böylece kısa/eksik altyazı sonucu
+  // düşürmez, tam indirilmiş altyazı gerçek yoğunluğu yansıtır.
+  const best = valid.reduce((max, item) => (item.density > max.density ? item : max), valid[0]);
 
   return {
-    density: Math.round(average),
-    source: valid.map(item => item.source).join("+"),
+    density: Math.round(best.density),
+    source: best.source,
     sources: valid.map(item => item.source),
     perSource: valid,
     sourceCount: valid.length,
