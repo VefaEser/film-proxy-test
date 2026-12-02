@@ -1,7 +1,7 @@
-# KESTİK
-## Film Keşif, Araştırma, Metadata Zenginleştirme ve Görsel Analiz Sistemi
+# KESTİK / disfilm
+## Film Keşif, Araştırma, Metadata Zenginleştirme ve Görsel Analiz Sistemi / discover films with advanced filters and ai
 
-> **Belge amacı:** Bu README, `film-proxy-test` backend deposu ile ayrı `vefaeser.github.io` frontend deposunda kod değişikliği yapacak geliştiricinin mimariyi, istek akışını, veri modelini, modül sınırlarını, dış servisleri, güvenlik kurallarını ve dağıtım süreçlerini anlayabilmesi için hazırlanmıştır.
+> **Belge amacı:** Bu README, `film-proxy-test` backend deposu ile ayrı `disfilm.github.io` frontend deposunda kod değişikliği yapacak geliştiricinin mimariyi, istek akışını, veri modelini, modül sınırlarını, dış servisleri, güvenlik kurallarını ve dağıtım süreçlerini anlayabilmesi için hazırlanmıştır.
 >
 > **Ortam notu:** Bu belge test ortamını anlatır. Canlı ve test ortamlarının URL'leri, veritabanları, secret değerleri ve dağıtım hedefleri birbirine karıştırılmamalıdır. Secret değerleri hiçbir zaman bu belgeye veya kaynak koda yazılmaz.
 
@@ -13,12 +13,12 @@ Sistem iki ayrı kaynak kodu deposuna ayrılmıştır:
 
 | Katman | Depo | Sorumluluk |
 |---|---|---|
-| Backend | [VefaEser/film-proxy-test](https://github.com/VefaEser/film-proxy-test) | API, iş mantığı, dış servis çağrıları, kimlik doğrulama, Turso erişimi, araştırma ve analiz |
-| Frontend | [VefaEser/vefaeser.github.io](https://github.com/VefaEser/vefaeser.github.io) | Statik HTML/CSS/JavaScript arayüzü, filtre kontrolleri, arama akışı, film kartları ve kullanıcı arayüzleri |
+| Backend | [disfilm/film-proxy-test](https://github.com/disfilm/film-proxy-test) | API, iş mantığı, dış servis çağrıları, kimlik doğrulama, Turso erişimi, araştırma ve analiz |
+| Frontend | [disfilm/disfilm.github.io](https://github.com/disfilm/disfilm.github.io) | Statik HTML/CSS/JavaScript arayüzü, filtre kontrolleri, arama akışı, film kartları ve kullanıcı arayüzleri |
 
 Test backend adresi: `https://film-proxy-test.vercel.app`
 
-Frontend test arayüzü kaynak deposu: `https://github.com/VefaEser/vefaeser.github.io`  
+Frontend test arayüzü kaynak deposu: `https://github.com/disfilm/disfilm.github.io`  
 Frontend'in backend'e bağlandığı API adresi frontend JavaScript dosyalarında tanımlıdır; yeni ortam oluştururken tüm `API_BASE` tanımlarını birlikte kontrol edin.
 
 ### Temel mimari kararlar
@@ -40,7 +40,7 @@ Frontend'in backend'e bağlandığı API adresi frontend JavaScript dosyalarınd
 Kullanıcı / Tarayıcı
         |
         v
-vefaeser.github.io (statik frontend)
+disfilm.github.io (statik frontend)
         |
         | HTTPS / JSON / Cookie / SSE
         v
@@ -583,7 +583,7 @@ Backend değişikliklerinin Vercel'e ulaşması için GitHub bağlantısı ve il
 
 ### 15.2. Frontend
 
-Frontend'in kaynak deposu `vefaeser.github.io`'dur. HTML, CSS ve JS değişiklikleri bu depoda yapılır. Frontend'deki API adresi test backend'i göstermelidir; canlıya geçişte API URL ve CORS origin listeleri birlikte değiştirilmelidir.
+Frontend'in kaynak deposu `disfilm.github.io`'dur. HTML, CSS ve JS değişiklikleri bu depoda yapılır. Frontend'deki API adresi test backend'i göstermelidir; canlıya geçişte API URL ve CORS origin listeleri birlikte değiştirilmelidir.
 
 ### 15.3. Cloudflare Cron
 
