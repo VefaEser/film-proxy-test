@@ -458,7 +458,7 @@ Aşağıdaki anahtarlar yalnızca ilgili backend ortamının Vercel/Cloudflare s
 
 - `TMDB_API_KEY` ve ek TMDB anahtarları.
 - `OMDB_API_KEY` ve ek OMDb anahtarları.
-- `TAVILY_API_KEY` ve ek Tavily anahtarları.
+- `TAVILY_API_KEY`, `TAVILY_API_KEY_2`, `TAVILY_API_KEY_3`.
 - `GEMINI_API_KEY*`, `GROQ_API_KEY_*`.
 - `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` ve test karşılıkları.
 - `CRAWLORA_API_KEY`.
@@ -498,6 +498,22 @@ Ayarları üç sınıfta değerlendirin:
 3. **İş mantığı/taksonomi/veri sözlüğü:** film alanlarının anlamı, slug listeleri, tür/trope/theme katalogları, izin adları, migration numaraları, DB tablo/sütun adları ve algoritmanın matematiksel kuralları. Bunları kullanıcı ayarı gibi dışarı taşımayın.
 
 Bir sabiti merkezi ayara taşımadan önce tüm kullanım yerlerini arayın. Tek bir değer birden fazla modülde kopyalanmışsa hepsinin aynı yapılandırmayı okuduğunu doğrulayın. Ayar taşınırken varsayılan davranış değişmemelidir.
+
+
+### 12.2. Tavily anahtar dağıtımı ve rate limit
+
+Tavily aramaları `tavily-manager.js` üzerinden yürütülür. Anahtarlar yalnızca backend environment variable alanından okunur:
+`TAVILY_API_KEY`, `TAVILY_API_KEY_2`, `TAVILY_API_KEY_3`.
+
+- Yeni sorgular anahtarlar arasında round-robin dağıtılır.
+- Her anahtar için ayrı, süreç belleğinde tutulan istek penceresi ve minimum istek aralığı uygulanır.
+- HTTP 429 yanıtında `Retry-After` dikkate alınır; sorgu başka kullanılabilir anahtara aktarılır.
+- Yetkilendirme ve kredi/kota hataları ilgili anahtarı farklı sürelerle geçici beklemeye alır.
+- Özel izleme kaynağı aramalarındaki iki sorgu paralel dağıtılır; boş sonuç dönen sorgu diğer kullanılabilir anahtarla yeniden denenebilir.
+- Sonuçlar URL üzerinden tekilleştirilir; başarısız sorgular ayrı raporlanır.
+- `/health` yanıtındaki `tavilyHealth` yalnızca anahtar kimliklerini (tavily_1/2/3), sayaçları ve bekleme sürelerini gösterir; secret değerleri göstermez.
+
+**Dağıtım sınırı:** Vercel'in farklı Function instance'ları süreç belleğini paylaşmaz. Bu nedenle mevcut sayaçlar her sıcak instance için koruyucu soft-limit'tir; hesap genelinde kesin RPM garantisi vermez. Kesin global limit gerekiyorsa aynı sayaçlar atomik Redis/Turso tabanlı ortak bir limiter'a taşınmalıdır. `maxRequestsPerMinutePerKey` varsayılanı 80'dir; hesap planının gerçek limiti doğrulanmadan yükseltilmemelidir.
 
 ## 14. Geliştirme ve doğrulama akışı
 

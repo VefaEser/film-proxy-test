@@ -12,6 +12,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test:regressions": "node --test tests/regression-reviewed.test.mjs"
+    "test:regressions": "node --test tests/regression-reviewed.test.mjs",
+    "test:tavily": "node --test tests/tavily-manager.test.mjs"
   }
 }

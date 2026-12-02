@@ -149,6 +149,24 @@ const SETTINGS = {
       visualGroq: 25000,
     },
     retryAfterFallbackMs: 60000,
+    tavily: {
+      endpoint: "https://api.tavily.com/search",
+      timeoutMs: 20000,
+      // Conservative per-key soft cap. Confirm each Tavily account's plan
+      // before raising this value; process-local limits are not global across Vercel instances.
+      maxRequestsPerMinutePerKey: 80,
+      minIntervalMsPerKey: 750,
+      maxAttemptsPerQuery: 3,
+      baseBackoffMs: 1000,
+      maxBackoffMs: 30000,
+      rateLimitFallbackMs: 60000,
+      authCooldownMs: 3600000,
+      quotaCooldownMs: 21600000,
+      maxResults: 5,
+      searchDepth: "basic",
+      maxContentChars: 1800,
+      maxParallelQueries: 3,
+    },
     keyCooldownMs: {
       tmdbUnauthorized: 86400000,
       omdbUnauthorized: 3600000,

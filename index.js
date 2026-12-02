@@ -17,7 +17,7 @@ import {
   isAdmin, response, jsonError, omdb, tmdbRoute, handleImages, handleMovieDetails, handleResearchStream,
   getAllConfig, getLlmStats, getActiveDeadKeys, getFilterInfoAll, getAllStaticOptions,
   getMovieLists, metatakeExtended, filmmapLocations, deadKeysCache, safeJSON, getKeyHealth,
-  tmdb, getSiteRatingForMovie, analyzeVisualMovie
+  getTavilyHealth, tmdb, getSiteRatingForMovie, analyzeVisualMovie
 } from "./worker-core.js";
 
 const CORS = {
@@ -330,6 +330,7 @@ async function handleRequest(request, env, ctx) {
           !!env.TAVILY_API_KEY_2,
           !!env.TAVILY_API_KEY_3
         ],
+        tavilyHealth: getTavilyHealth(env),
         opensubtitles: !!env.OPENSUBTITLES_API_KEY,
         subsource: !!env.SUBSOURCE_API_KEY,
         subdl: !!env.SUBDL_API_KEY,
