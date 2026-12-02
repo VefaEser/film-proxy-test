@@ -1,15 +1,14 @@
+import SETTINGS from "../settings.js";
 import sharp from "sharp";
 import { waitUntil } from "@vercel/functions";
 import worker from "../index.js";
 import { createHash } from "node:crypto";
 
-const MAX_BODY_BYTES = 20 * 1024 * 1024;
-const THUMB_MAX_BYTES = 20 * 1024;
+const MAX_BODY_BYTES = SETTINGS.limits.request.maxBodyBytes;
+const THUMB_MAX_BYTES = SETTINGS.limits.thumbnailMaxBytes;
 const thumbCache = new Map();
 
-const ALLOWED_ORIGINS = new Set([
-  "https://disfilm.github.io",
-]);
+const ALLOWED_ORIGINS = new Set(SETTINGS.cors.allowedOrigins);
 
 function allowedImageHost(host) {
   const h = String(host || "").toLowerCase();
