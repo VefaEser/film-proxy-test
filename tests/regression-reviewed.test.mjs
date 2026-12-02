@@ -112,3 +112,46 @@ test('v6 ilişkili film birleştirme ve kart içi Daha fazla yükleme düzeltmel
   assert.match(render, /card\?\.querySelector\("\.film-details"\)/);
   assert.match(render, /DETAILS_FETCHED\.set\(card, \{ status: "error" \}\)/);
 });
+
+test('altyazı kaynağı runtime alanı 0 ise runtime_minutes yedeğini kullanır ve nested IMDb kimliğini tanır', async () => {
+  const originalFetch = globalThis.fetch;
+  let requestedImdb = '';
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('api.subsource.net/api/v1/search')) {
+      requestedImdb = new URL(u).searchParams.get('imdb');
+      return new Response(JSON.stringify({ subtitles: [{ download_url: 'https://cdn.test/fallback.srt' }] }), { headers: { 'content-type': 'application/json' } });
+    }
+    if (u.includes('cdn.test/fallback.srt')) {
+      return new Response('x'.repeat(1000), { headers: { 'content-type': 'text/plain' } });
+    }
+    throw new Error(`Beklenmeyen test URL'si: ${u}`);
+  };
+  try {
+    const result = await fetchSubtitleDensity(
+      { SUBSOURCE_API_KEY: 'test-key' },
+      { id: 20, runtime: 0, runtime_minutes: 100, external_ids: { imdb_id: 'tt7654321' } }
+    );
+    assert.equal(requestedImdb, '7654321');
+    assert.equal(result.density, 1);
+    assert.equal(result.perSource[0].runtime, 100);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('kaynak hataları ayrı ve güvenli DOM alanında gösterilir; stilleri tanımlıdır', async () => {
+  const render = await readFile(new URL('github-pages/app-render.js', root), 'utf8');
+  const css = await readFile(new URL('github-pages/styles.css', root), 'utf8');
+  assert.match(render, /id="sourceInfoErrors" class="source-info-errors"/);
+  assert.match(render, /message\.textContent = String\(item\?\.error/);
+  assert.match(css, /\.source-info-error-message\{/);
+  assert.match(css, /\.source-info-errors\[hidden\]/);
+});
+
+test('özel talimat her iki backend girişinde try kapsamından önce normalize edilir', async () => {
+  const source = await readFile(new URL('research.js', root), 'utf8');
+  assert.match(source, /function normalizeAiInstruction\(body\)/);
+  assert.match(source, /handleResearchStream\(env, body, controller, signal\) \{\s*\n\s*const aiInstruction = normalizeAiInstruction\(body\);\s*\n\s*const enc/);
+  assert.match(source, /handleMovieDetails\(env, body, signal\) \{[\s\S]{0,300}const aiInstruction = normalizeAiInstruction\(body\);/);
+});
