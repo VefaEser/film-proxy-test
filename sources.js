@@ -6,7 +6,7 @@ import SETTINGS from "./settings.js";
 import { createTavilyManager } from "./tavily-manager.js";
 
 const TMDB_BASE = "https://api.themoviedb.org/3";
-const USER_AGENT = "FilmKesifMotoru/1.0 (https://github.com/VefaEser/film-proxy; contact:vefaeser@ornitonerenk.com)";
+const USER_AGENT = "FilmKesifMotoru/1.0 (https://github.com/disfilm/film-proxy-test; contact:vefaeser@ornitonerenk.com)";
 const tavilyManager = createTavilyManager(SETTINGS.sources.tavily);
 
 const keyRot = {
