@@ -1889,10 +1889,22 @@ export async function handleMovieDetails(env, body, signal) {
 
       const u = updates.get(String(movie.id)) || {};
 
+      // AI çıktısı boş related_films döndürürse mevcut TMDB/Metatake verisini koru.
+      if (u.related_films !== undefined || u.related_films_detail !== undefined) {
+        const prevRelated = profile.related_films_detail || profile.related_films;
+        const mergedRelated = mergeRelatedFilmLists(
+          u.related_films_detail || u.related_films,
+          prevRelated
+        );
+        if (mergedRelated.length) {
+          u.related_films_detail = mergedRelated;
+          u.related_films = mergedRelated.map(x => x.title || x);
+        }
+      }
+
       Object.assign(profile, u);
 
       const confMap = llmConf.get(String(movie.id)) || {};
-
       const covered = Object.keys(u).filter(
         f => profile[f] !== undefined && profile[f] !== null
       );
