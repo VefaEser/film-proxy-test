@@ -283,22 +283,40 @@ function passesLocalFilters(profile, filters) {
   if (filters.revenueMin != null || filters.revenueMax != null) { if (gross == null) { if (!includeUnknown) return false; } else if ((filters.revenueMin != null && gross < filters.revenueMin) || (filters.revenueMax != null && gross > filters.revenueMax)) return false; }
   if (filters.budgetMin != null || filters.budgetMax != null) { const v = toNum(profile.budget); if (v == null) { if (!includeUnknown) return false; } else if ((filters.budgetMin != null && v < filters.budgetMin) || (filters.budgetMax != null && v > filters.budgetMax)) return false; }
   if (filters.adult != null) { const v = profile.adult; if (typeof v !== "boolean") { if (!includeUnknown) return false; } else if (v !== (filters.adult === true || filters.adult === "true")) return false; }
-  if (filters.watch_providers && (filters.watch_providers.include?.length || filters.watch_providers.exclude?.length)) {
-    const have = Array.isArray(profile.watch_providers) ? profile.watch_providers.map(x => String(x.id)) : [];
-    if (filters.watch_providers.include?.length && !filters.watch_providers.include.some(x => have.includes(String(x.id)))) return false;
-    if (filters.watch_providers.exclude?.some(x => have.includes(String(x.id)))) return false;
-    if (!Array.isArray(profile.watch_providers) && !includeUnknown) return false;
-  }
-  if (Array.isArray(filters.streamingCustom) && filters.streamingCustom.length) {
-    const results = Array.isArray(profile.streaming_custom_results) ? profile.streaming_custom_results : [];
-    const byPlatform = new Map(results.map(r => [norm(r.platform), r]));
-    const selected = filters.streamingCustom.map(name => byPlatform.get(norm(name)));
-    const anyMatched = selected.some(r => r?.status === "matched" || r?.matched === true);
-    if (!anyMatched) {
-      const allConfirmedNoMatch = selected.length > 0 && selected.every(r => r?.status === "not_matched");
-      if (allConfirmedNoMatch || !includeUnknown) return false;
+  // İzleme platformu filtresi: watch_providers (TMDB ID'leri) ve streamingCustom
+  // (serbest metin) OR mantığıyla çalışır. Her ikisi de aktifse en az biri eşleşmelidir.
+  const wpInclude = (filters.watch_providers?.include || []).filter(x => x.id != null && !String(x.id).startsWith("custom:"));
+  const wpExclude = (filters.watch_providers?.exclude || []).filter(x => x.id != null);
+  const scList = Array.isArray(filters.streamingCustom) ? filters.streamingCustom : [];
+  const hasWpFilter = wpInclude.length > 0 || wpExclude.length > 0;
+  const hasScFilter = scList.length > 0;
+  if (hasWpFilter || hasScFilter) {
+    let wpMatch = true;
+    let scMatch = true;
+    if (hasWpFilter) {
+      const profileProviders = Array.isArray(profile.watch_providers) ? profile.watch_providers.map(x => String(x.id)) : [];
+      if (wpInclude.length && !wpInclude.some(x => profileProviders.includes(String(x.id)))) wpMatch = false;
+      if (wpExclude.some(x => profileProviders.includes(String(x.id)))) wpMatch = false;
+      if (!Array.isArray(profile.watch_providers) && !includeUnknown) wpMatch = false;
     }
-  }
+    if (hasScFilter) {
+      const results = Array.isArray(profile.streaming_custom_results) ? profile.streaming_custom_results : [];
+      const byPlatform = new Map(results.map(r => [norm(r.platform), r]));
+      const selected = scList.map(name => byPlatform.get(norm(name)));
+      const anyMatched = selected.some(r => r?.status === "matched" || r?.matched === true);
+      if (!anyMatched) {
+        const allConfirmedNoMatch = selected.length > 0 && selected.every(r => r?.status === "not_matched");
+        const hasAnyResult = selected.some(r => r != null);
+        // Kesin "eşleşme yok" veya hiç sonuç yoksa ve includeUnknown kapalıysa elenir.
+        // "inconclusive" / "error" durumunda elenmez; kullanıcıya Google bağlantısı gösterilir.
+        if (allConfirmedNoMatch || (!hasAnyResult && !includeUnknown)) scMatch = false;
+      }
+    }
+    const shouldFail = (hasWpFilter && hasScFilter)
+      ? (!wpMatch && !scMatch)
+      : (hasWpFilter ? !wpMatch : !scMatch);
+    if (shouldFail) return false;
+            }
   if (filters.rated) { const r = matchRated(profile.rated, filters.rated); if (!r.match) return false; if (r.unknown && !includeUnknown) return false; }
   if (filters.award) { const r = matchAwards(profile.awards_ids, filters.award, "win"); if (!r.match) return false; if (r.unknown && !includeUnknown) return false; }
   if (filters.award_nom) { const r = matchAwards(profile.nominated_ids, filters.award_nom, "nom"); if (!r.match) return false; if (r.unknown && !includeUnknown) return false; }
