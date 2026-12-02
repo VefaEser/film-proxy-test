@@ -1,7 +1,7 @@
 // enrich.js — TMDB/OMDb zenginleştirme + OMDb Country/Language çapraz doğrulama + imdbID override.
 // Faz 3: OMDb Language original_language'ı EZMEZ (TMDB korunur, sadece TMDB boşsa OMDb kullanılır).
 //         OMDb Country TMDB'yi EZMEZ (union yapılır, bilgi kaybı yok).
-import { tmdb, omdbBest, tavilySearch } from "./sources.js";
+import { tmdb, omdbBest, tavilySearchMany } from "./sources.js";
 import { callLLMWithFallback } from "./llm.js";
 
 export async function enrichClassic(env, movie, staleFields, outerSignal) {
@@ -233,17 +233,32 @@ export async function enrichCustomStreaming(env, movie, platformNames, useAI, ou
     const allResults = [];
     let completedSearches = 0;
     let searchErrors = 0;
-    for (const query of queries) {
-      try {
-        const data = await tavilySearch(env, query, outerSignal);
-        completedSearches++;
-        for (const item of data.results || []) {
-          if (item?.url && !allResults.some(x => x.url === item.url)) allResults.push({ title: item.title || "", url: item.url, content: String(item.content || "").slice(0, 700) });
+    try {
+      // İki sorgu ayrı anahtarlara dağıtılır; boş sonuç dönen sorgu da
+      // diğer kullanılabilir anahtarla bir kez daha denenebilir.
+      const batch = await tavilySearchMany(env, queries, outerSignal, {
+        retryEmptyResults: true,
+        maxParallelQueries: 2,
+      });
+      completedSearches = (batch.queries || []).filter((item) => !item.error).length;
+      searchErrors = (batch.queries || []).filter((item) => item.error).length;
+      for (const item of batch.results || []) {
+        if (item?.url && !allResults.some((x) => x.url === item.url)) {
+          allResults.push({
+            title: item.title || "",
+            url: item.url,
+            content: String(item.content || "").slice(0, 700),
+          });
         }
-      } catch (e) {
-        searchErrors++;
-        console.warn("custom streaming search:", platform, e.message);
       }
+      if (searchErrors) {
+        for (const failed of (batch.failedQueries || [])) {
+          console.warn("custom streaming search:", platform, failed.error);
+        }
+      }
+    } catch (e) {
+      searchErrors = queries.length;
+      console.warn("custom streaming search:", platform, e.message);
     }
     let match = null;
     let aiEvaluated = false;
