@@ -177,7 +177,7 @@ const SETTINGS = {
       wikidataBatchRows: 300,
     },
 
-    userAgent: "FilmKesifMotoru/1.0 (https://github.com/VefaEser/film-proxy; contact:vefaeser@ornitonerenk.com)",
+    userAgent: "FilmKesifMotoru/1.0 (https://github.com/disfilm/film-proxy-test; contact:vefaeser@ornitonerenk.com)",
   },
 
   cache: {
