@@ -680,6 +680,46 @@ export async function handleUser(request, env, ctx) {
   const sess = await getCurrentUserWithAdminBridge(env, request);
   const isAuth = !!sess && !sess.is_suspended;
 
+  if (path === "/preferences" && request.method === "GET") {
+    const country = String(
+      request.headers.get("x-vercel-ip-country") ||
+      request.headers.get("cf-ipcountry") || ""
+    ).toUpperCase();
+    const suggestedLanguage = country
+      ? (country === "TR" ? "tr" : "en")
+      : null;
+    if (!isAuth) return jsonRes({ ok: true, preferences: null, suggestedLanguage });
+    try {
+      const row = await env.DB.prepare(
+        "SELECT settings_json FROM user_preferences WHERE user_id = ?"
+      ).bind(sess.user_id).first();
+      if (!row) return jsonRes({ ok: true, preferences: null, suggestedLanguage });
+      const preferences = safeJSON(row.settings_json, {}) || {};
+      return jsonRes({ ok: true, preferences: {
+        language: SETTINGS.userPreferences.supportedLanguages.includes(preferences.language) ? preferences.language : SETTINGS.userPreferences.defaultLanguage,
+        theme: SETTINGS.userPreferences.supportedThemes.includes(preferences.theme) ? preferences.theme : SETTINGS.userPreferences.defaultTheme
+      }});
+    } catch (e) { return jsonErr(e.message, 500); }
+  }
+  if (path === "/preferences" && request.method === "PUT") {
+    if (!isAuth) return jsonErr("Giriş gerekli", 401);
+    let body;
+    try { body = await request.json(); } catch { return jsonErr("Geçersiz JSON", 400); }
+    const language = SETTINGS.userPreferences.supportedLanguages.includes(body.language) ? body.language : SETTINGS.userPreferences.defaultLanguage;
+    const theme = SETTINGS.userPreferences.supportedThemes.includes(body.theme) ? body.theme : SETTINGS.userPreferences.defaultTheme;
+    const now = Math.floor(Date.now() / 1000);
+    try {
+      await env.DB.prepare(`
+        INSERT INTO user_preferences (user_id, settings_json, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(user_id) DO UPDATE SET
+          settings_json = excluded.settings_json,
+          updated_at = excluded.updated_at
+      `).bind(sess.user_id, JSON.stringify({ language, theme }), now).run();
+      return jsonRes({ ok: true, preferences: { language, theme } });
+    } catch (e) { return jsonErr(e.message, 500); }
+  }
+
   if (path === "/visual-profile" && request.method === "GET") {
     const movieId = String(url.searchParams.get("movieId") || "").trim();
     if (!movieId) return jsonErr("movieId gerekli", 400);

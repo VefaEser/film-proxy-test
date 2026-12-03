@@ -190,6 +190,7 @@ async function classifyBatch(
   if (aiInstruction) {
     prompt += `\n\nKULLANICININ YAPAY ZEKAYA ÖZEL TALİMATI (en fazla 300 karakter):\n${aiInstruction}\nBu talimatı filtrelerle çelişmediği sürece dikkate al; doğrulanmamış bilgi uydurma.`;
   }
+  prompt += outputLanguageInstruction(context.language || "tr");
 
   const raw = await callLLMWithFallback(
     env,
@@ -237,9 +238,9 @@ async function fillDetailsBatch(
     .replace(/\{\{MOVIES\}\}/g, JSON.stringify(moviePayload))
     .replace(/\{\{RULES\}\}/g, rules);
   const userInstruction = typeof context.aiInstruction === "string" ? context.aiInstruction.trim().slice(0, 300) : "";
-  const prompt = userInstruction
+  const prompt = (userInstruction
     ? `${basePrompt}\n\nKULLANICININ YAPAY ZEKAYA ÖZEL TALİMATI (en fazla 300 karakter):\n${userInstruction}\nBu talimatı alanları doldururken dikkate al; kanıtlanabilirlik ve JSON biçimi kurallarını ihlal etme.`
-    : basePrompt;
+    : basePrompt) + outputLanguageInstruction(context.language || "tr");
 
   let raw;
 
@@ -425,9 +426,20 @@ function normalizeAiInstruction(body) {
     : "";
 }
 
+function normalizeOutputLanguage(body) {
+  const language = String(body?.language || "tr").toLowerCase();
+  return ["tr", "en", "ar"].includes(language) ? language : "tr";
+}
+
+function outputLanguageInstruction(language) {
+  const names = { tr: "Turkish (Türkçe)", en: "English", ar: "Arabic (العربية)" };
+  return `\n\nOUTPUT LANGUAGE: Write all human-readable explanations, reasons, summaries, and descriptive text in ${names[language] || names.tr}. Preserve movie titles, proper names, IDs, JSON keys, fixed taxonomy slugs, enum values, and machine-readable identifiers exactly as specified. Do not translate identifiers or alter the required JSON schema.`;
+}
+
 export async function handleResearchStream(env, body, controller, signal) {
   const aiInstruction = normalizeAiInstruction(body);
   const enc = new TextEncoder();
+  const outputLanguage = normalizeOutputLanguage(body);
 
   const send = obj => {
     controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`));
@@ -1279,7 +1291,7 @@ export async function handleResearchStream(env, body, controller, signal) {
               group.movies.map(p => p.movie),
               group.fields,
               signal,
-              { method: "stage2", aiInstruction },
+              { method: "stage2", aiInstruction, language: outputLanguage },
               llmConf
             );
           } catch (e) {
@@ -1343,9 +1355,9 @@ export async function handleResearchStream(env, body, controller, signal) {
       });
 
       // Şema + taksonomi + aktif filtreler + özel talimat tek imzada tutulur.
-      const instructionHash = aiInstruction
-        ? aiInstruction.split("").reduce((hash, char) => Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0, 2166136261).toString(36)
-        : "default";
+      const signatureInput = `${outputLanguage}|${aiInstruction}`;
+      const instructionHash = signatureInput
+        .split("").reduce((hash, char) => Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0, 2166136261).toString(36);
       const signature = semanticSignature(filters, { instructionHash });
 
       const cachedVerdicts = await getVerdictsBatch(
@@ -1409,7 +1421,7 @@ export async function handleResearchStream(env, body, controller, signal) {
                 context,
                 stage1UseSearch,
                 signal,
-                { movie_id: chunk[0].movieId, aiInstruction, aiInstructionLength: aiInstruction.length }
+                { movie_id: chunk[0].movieId, aiInstruction, aiInstructionLength: aiInstruction.length, language: outputLanguage }
               );
 
               for (const p of chunk) {
@@ -1636,6 +1648,7 @@ export async function handleMovieDetails(env, body, signal) {
   const forceAll = body.forceAll === true;
   const forceTaxonomy = body.forceTaxonomy === true;
   const aiInstruction = normalizeAiInstruction(body);
+  const outputLanguage = normalizeOutputLanguage(body);
   const movieId = movieKey(movie);
 
   const existing = await getProfileRow(env, movieId);
@@ -1880,6 +1893,7 @@ export async function handleMovieDetails(env, body, signal) {
           {
             movie_id: movieId,
             aiInstruction,
+            language: outputLanguage,
             maxAttempts: 3,
             timeoutMs: 30000
           },
@@ -1956,6 +1970,7 @@ export async function handleMovieDetails(env, body, signal) {
         {
           movie_id: movieId,
           aiInstruction,
+          language: outputLanguage,
           maxAttempts: 3,
           timeoutMs: 30000
         },
