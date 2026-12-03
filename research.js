@@ -1526,6 +1526,11 @@ export async function handleResearchStream(env, body, controller, signal) {
           id: p.movie.id,
           ...p.movie,
           ...p.profile,
+          // Keep the source/original title separate from locale-specific TMDB display data.
+          original_title: p.movie.original_title || p.profile.original_title || p.movie.title || p.profile.title,
+          [`title_${outputLanguage}`]: p.profile[`title_${outputLanguage}`] || p.movie.title || null,
+          [`overview_${outputLanguage}`]: p.profile[`overview_${outputLanguage}`] || p.movie.overview || null,
+          localized_language: outputLanguage,
           filter_match: evalResult.match,
           filter_reasons: evalResult.reasons,
           unknown: evalResult.unknown,
