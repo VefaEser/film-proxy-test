@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { evaluateFilters, semanticSignature } from '../filters.js';
 import { findStaleFields } from '../db.js';
 import { enrichCustomStreaming } from '../enrich.js';
 import { fetchSubtitleDensity } from '../sources.js';
 
 const root = new URL('../', import.meta.url);
+const frontendRoot = resolve(process.env.DISFILM_FRONTEND_DIR || '../disfilm.github.io');
+const readFrontend = (file) => readFile(resolve(frontendRoot, file), 'utf8');
 
 test('yetişkin filtresi Var/Yok kesin ve nötr durum kısıtsız', () => {
   assert.equal(evaluateFilters({ adult: true }, { adult: true }, null, null, null).match, true);
@@ -17,17 +20,18 @@ test('yetişkin filtresi Var/Yok kesin ve nötr durum kısıtsız', () => {
 });
 
 test('yetişkin false seçimi frontend hasFilters içinde aktif sayılır', async () => {
-  const source = await readFile(new URL('github-pages/app-2.js', root), 'utf8');
+  const source = await readFrontend('app-2.js');
   assert.match(source, /typeof v === "boolean"\) return k === "adult" \|\| v/);
 });
 
 test('TMDB aday havuzu adult true ile açılır; yerel filtre kesin ayrım yapar', async () => {
-  const defs = await readFile(new URL('github-pages/app-defs.js', root), 'utf8');
-  const app = await readFile(new URL('github-pages/app-2.js', root), 'utf8');
+  const defs = await readFrontend('app-defs.js');
+  const app = await readFrontend('app-2.js');
   assert.match(defs, /params\.set\("include_adult", "true"\)/);
   assert.match(app, /params\.set\("include_adult", "true"\)/);
-  assert.match(defs, /name="adult_filter" value="true" data-radio="1"/);
-  assert.match(defs, /name="adult_filter" value="false" data-radio="1"/);
+  assert.match(defs, /name="adult_filter" value="true"/);
+  assert.match(defs, /name="adult_filter" value="false"/);
+  assert.doesNotMatch(defs.match(/const adultExtras =([\s\S]*?) : "";/)?.[1] || '', /data-radio="1"/);
 });
 
 test('v6 altyazı cache kaydı v7 için bir kez geçersiz; v7 kaydı taze', () => {
@@ -69,7 +73,7 @@ test('tek karakterlik özel platform adı hiçbir dış arama başlatmaz', async
   }
 });
 
-test('v7 altyazı yoğunluğu karakter/süre/10 formülünü üç kaynakta uygular', async () => {
+test('v7 altyazı yoğunluğunda başarılı kaynakların en yüksek oranını seçer', async () => {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
     const u = String(url);
@@ -90,7 +94,9 @@ test('v7 altyazı yoğunluğu karakter/süre/10 formülünü üç kaynakta uygul
     }, { id: 10, imdb_id: 'tt1234567', runtime: 100 });
     assert.equal(result.sourceCount, 3);
     assert.deepEqual(result.perSource.map(x => x.density), [1, 2, 3]);
-    assert.equal(result.density, 2);
+    assert.equal(result.density, 3);
+    assert.equal(result.source, 'opensubtitles');
+    assert.equal(result.perSource.reduce((best, item) => Math.max(best, item.density), 0), result.density);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -105,7 +111,7 @@ test('altyazı hesaplamasına zenginleştirilmiş runtime ve IMDb kimliği aktar
 
 test('v6 ilişkili film birleştirme ve kart içi Daha fazla yükleme düzeltmeleri korunur', async () => {
   const research = await readFile(new URL('research.js', root), 'utf8');
-  const render = await readFile(new URL('github-pages/app-render.js', root), 'utf8');
+  const render = await readFrontend('app-render.js');
   assert.match(research, /function mergeRelatedFilmLists\(/);
   assert.match(research, /related_films_detail: mergeRelatedFilmLists\(/);
   assert.match(render, /function relatedFilmEntries\(/);
@@ -141,8 +147,8 @@ test('altyazı kaynağı runtime alanı 0 ise runtime_minutes yedeğini kullanı
 });
 
 test('kaynak hataları ayrı ve güvenli DOM alanında gösterilir; stilleri tanımlıdır', async () => {
-  const render = await readFile(new URL('github-pages/app-render.js', root), 'utf8');
-  const css = await readFile(new URL('github-pages/styles.css', root), 'utf8');
+  const render = await readFrontend('app-render.js');
+  const css = await readFrontend('styles.css');
   assert.match(render, /id="sourceInfoErrors" class="source-info-errors"/);
   assert.match(render, /message\.textContent = String\(item\?\.error/);
   assert.match(css, /\.source-info-error-message\{/);
