@@ -295,7 +295,6 @@ async function handleRequest(request, env, ctx) {
     return await handleAdmin(request, env, ctx);
   }
 
-  const url = _u;
 const url = _u;
 
 try {
