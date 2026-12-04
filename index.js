@@ -296,8 +296,111 @@ async function handleRequest(request, env, ctx) {
   }
 
   const url = _u;
+const url = _u;
 
-  try {
+try {
+
+    // MDBList API anahtarlarını tek tek test eder.
+    if (url.pathname === "/admin/mdblist-key-test") {
+      if (request.method !== "POST") {
+        return jsonError("POST gerekli.", 405);
+      }
+
+      const auth = await requireAdminEither(env, request);
+      if (!auth) return jsonError("Yetkisiz.", 401);
+
+      const jobs = [
+        { name: "MDBL_API_KEY_1", key: env.MDBL_API_KEY_1 },
+        { name: "MDBL_API_KEY_2", key: env.MDBL_API_KEY_2 },
+        { name: "MDBL_API_KEY_3", key: env.MDBL_API_KEY_3 }
+      ];
+
+      const results = [];
+
+      for (const job of jobs) {
+        const result = {
+          key: job.name,
+          configured: Boolean(String(job.key || "").trim()),
+          ok: false
+        };
+
+        if (!result.configured) {
+          result.status = "not_configured";
+          results.push(result);
+          continue;
+        }
+
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 15000);
+
+        try {
+          const apiUrl = new URL(
+            "https://api.mdblist.com/imdb/movie/tt0111161/"
+          );
+
+          apiUrl.searchParams.set("apikey", String(job.key).trim());
+
+          const upstream = await fetch(apiUrl, {
+            method: "GET",
+            headers: {
+              "Accept": "application/json"
+            },
+            signal: controller.signal
+          });
+
+          result.httpStatus = upstream.status;
+
+          const data = await upstream.json().catch(() => null);
+
+          if (upstream.ok && data && (data.title || data.ids)) {
+            result.ok = true;
+            result.status = "working";
+            result.sample = {
+              title: data.title || null,
+              year: data.year || null,
+              imdbId: data.ids?.imdb || "tt0111161",
+              ratingsAvailable: Array.isArray(data.ratings)
+                ? data.ratings.length
+                : null,
+              keywordsAvailable: Array.isArray(data.keywords)
+                ? data.keywords.length
+                : null
+            };
+          } else {
+            result.status =
+              upstream.status === 401 || upstream.status === 403
+                ? "invalid_key_or_permission"
+                : upstream.status === 429
+                  ? "quota_or_rate_limit"
+                  : upstream.status === 404
+                    ? "endpoint_or_title_not_found"
+                    : "api_response_error";
+          }
+        } catch (error) {
+          result.status =
+            controller.signal.aborted || error?.name === "AbortError"
+              ? "timeout"
+              : "network_or_unknown_error";
+        } finally {
+          clearTimeout(timeout);
+        }
+
+        results.push(result);
+      }
+
+      const passed = results.filter(item => item.ok).length;
+
+      return response({
+        ok: passed === jobs.length,
+        testedAt: new Date().toISOString(),
+        summary: {
+          passed,
+          total: jobs.length
+        },
+        results
+      });
+    }
+
     if (url.pathname === "/health") {
       const keyHealth = (() => {
         try {
