@@ -638,3 +638,52 @@ Kod değiştiğinde README'deki şu bölümleri aynı PR/commit içinde gözden 
 - Deployment, Cron veya ortam değişikliği: Bölüm 15.
 
 README mimari rehberdir; runtime config, migration, API sözleşmesi veya taksonomi dosyalarının yerine geçmez. Herhangi bir çelişkide önce ilgili branch'teki çalışan kaynak kodunu, Vercel yapılandırmasını ve migration geçmişini doğrulayın; belgeyi kodla aynı commit içinde güncelleyin.
+
+
+## MDBList entegrasyonu
+
+`mdblist.js`, MDBList API istemcisidir. Kimlik bilgileri yalnızca Vercel environment variables içinden okunur: `MDBL_API_KEY_1`, `MDBL_API_KEY_2`, `MDBL_API_KEY_3`. Her hesap için günlük/kısa pencere istek rezervasyonu Turso'da atomik yapılır; API'nin `X-RateLimit-*` ve `Retry-After` başlıkları da kaydedilir. 429 yanıtında ilgili hesap sağlayıcının bildirdiği bekleme/reset zamanına göre cooldown'a alınır; yetki hatasında daha uzun süre bekletilir. Yerel koruyucu limitler varsayılan olarak hesap başına 900 istek/gün ve 900 okuma/5 dakika olacak şekilde ayarlanmıştır. MDBList kotası API anahtarı başına değil hesap başınadır; aynı MDBList hesabına ait birden fazla anahtar bağımsız kota havuzu oluşturmaz. Üç havuzun gerçekten bağımsız olması için üç anahtarın üç ayrı MDBList hesabına ait olması gerekir. Diğer hesap havuzları bağımsız çalışmaya devam eder.
+
+MDBList yanıtı `movie_profiles.data_json` içinde `mdblist` nesnesi altında kaynak kimliği, sayısal değer, sınıflandırma ve alınma zamanı korunarak saklanır. OMDb Rotten Tomatoes ve Metascore değerleri `omdb_ratings` altında ayrıca tutulur; Popcornmeter/User Score OMDb'den türetilmez. Ortak filtreler aynı ölçüt için mevcut kaynak değerlerinden en az biri aralıkla eşleştiğinde filmi kabul eder; eksik değer sıfır sayılmaz. TMDB credits.cast toplamı `actor_count` olarak sınırlı kart oyuncu listesinden bağımsız kaydedilir. TMDB ve MDBList anahtar kelimeleri normalize edilerek birleştirilir.
+
+Parents Guide alanları `mdblist.parents_guide` içinde IMDb, Common Sense Media, community votes ve AI estimates alt anahtarlarıyla ayrılır. AI estimates resmî kaynak gibi yorumlanmaz. MDBList puanları ortak bir puana indirgenmez. Trakt ve RogerEbert kartta gösterilir, filtrelenmez.
+
+Migration sırası: `0053_mdblist_account_state.sql`, `0054_mdblist_worker_leases.sql`, `0055_mdblist_source_snapshots.sql`, `0056_mdblist_snapshot_data_version.sql`. `mdblist_worker_leases` yalnızca hesap başına eşzamanlı worker sayısını birden fazla Vercel invocation'ında sınırlayan lease tablosudur; ikinci bir iş kuyruğu değildir. Asıl iş kuyruğu mevcut `admin_tasks` ve `admin_task_items` tablolarıdır. `mdblist_source_snapshots`, normalize edilmiş alanları ve ham MDBList yanıtını kaynak/alan bazında ayrı saklar; ham yanıt `movie_profiles.data_json` içine ikinci kez kopyalanmaz. `data_version` sütunu her snapshot payload biçiminin sürümünü belirtir; mevcut kayıtlar 1 olarak başlatılır.
+
+Kaynak sunumu: ana sayfa altında ortalanmış Veri Kaynakları ve Veri Analiz Kaynakları bölümleri bulunur. Logo genişliği 28,35 CSS pikselidir; her görselin özgün en-boy oranı korunur. TMDB, IMDb, Wikidata, Wikimedia Commons, OpenSubtitles, SubSource, Gemini ve Tavily görselleri kaynaklarının sağladığı/resmî dosya bağlantılarından yüklenir. OMDb için resmî logo bulunmadığından ana sayfasındaki OMDb API yazı işareti kullanılır. MDBList, SubDL, Crawlora, Movie Scene Map, MetaTake ve Groq için sağlanan özgün SVG tasarımları kullanılır. Logo yüklenemediğinde görsel, erişilebilir kaynak adı metniyle değiştirilir; sahte logo üretilmez. Logo gösterimi API entegrasyonu kanıtı değildir.
+
+### Kaynak sınıflandırması
+- **Doğrudan API entegrasyonları:** TMDB, OMDb, Wikidata, Wikimedia Commons, OpenSubtitles, SubSource, SubDL, Crawlora, FilmMap/MovieSceneMap, MetaTake ve MDBList.
+- **MDBList üzerinden sağlanan üçüncü taraf verileri:** MDBList yanıtında mevcutsa IMDb Parents Guide, Common Sense Media, topluluk oyları ve AI tahminleri; IMDb/TMDB/Rotten Tomatoes/Metacritic/Trakt/Letterboxd/RogerEbert/MyAnimeList puanları ve MDBList puanı. Rotten Tomatoes ve Metacritic'e doğrudan API isteği yapılmaz. OMDb'nin kendi Rotten Tomatoes ve Metascore değerleri OMDb kaynağı olarak ayrıca saklanır.
+- **Yalnızca logo olarak listelenen kaynak:** IMDb. Ana sayfa logosu doğrudan API entegrasyonu anlamına gelmez.
+
+
+### Toplu görev oluşturma ve izleme
+
+`POST /admin/bulk/task` isteğinde `{"taskType":"mdblist_enrich","limit":5000}` gönderilerek en eski/güncel olmayan profiller MDBList kuyruğuna alınır. Belirli filmler için `movieIds:[278, 680]`, zorunlu yenileme için `force:true` kullanılabilir. Aynı anda kuyrukta olan filmler tekrar eklenmez; TTL süresi dolmamış profiller varsayılan olarak atlanır. Oluşan `taskId`, `GET /admin/bulk/task/{taskId}` ile izlenir. `GET /admin/mdblist-status` hesap bazında yerel sayaçları, sağlayıcı kalan günlük kotasını ve bekleme zamanını gösterir.
+
+İşçi havuzu ayarları `settings.js` içindeki `workerConcurrencyPerAccount`, `workerItemsPerInvocation`, `workerLeaseSeconds` ve `taskMaxAttempts` alanlarıdır. Varsayılan olarak her hesapta bir worker, çağrı başına hesap başına en fazla üç öğe çalışır. Cloudflare Cron aynı Vercel endpoint'ini tetiklemeyi sürdürür.
+
+**Canlı yanıt doğrulaması:** Parents Guide, topluluk/AI tahminleri, değerlendirmeler, ödül ayrıntıları ve bazı yayın/format alanları yalnızca MDBList API yanıtında gerçekten bulunuyorsa kaydedilir. Build ortamında Vercel secret'larına erişilmediği için bu alanların üç gerçek hesapla canlı doğrulaması dağıtım sonrası `mdblist-test.html` ve örnek film testiyle yapılmalıdır.
+
+
+### MDBList snapshot saklama ve yayın tarihleri (4. yama)
+`mdblist_source_snapshots` tablosundaki kayıtlar, mevcut `processAdminTaskQueue` çalışmasının sonunda temizlenir. Saklama süresi `settings.js` içindeki `retention.fieldDays.mdblist` değerinden alınır (varsayılan 30 gün); tek çağrıda en fazla `retention.mdblistSnapshotCleanupBatchSize` satır silinir. Temizlik hatası görev kuyruğunun çalışmasını durdurmaz. MDBList `release_dates.digital` ve `release_dates.physical` değerleri `movie_profiles` içindeki kaynak ayrımlı `mdblist` nesnesinden kart detaylarına yansıtılır.
+
+
+### TMDB ve OMDb anahtar havuzları (karma yama)
+
+`TMDB_API_KEY`, `_2`, `_3` ile `OMDB_API_KEY`, `_2`, `_3` aynı sağlayıcı içinde round-robin sırayla kullanılır. 401 anahtarı sağlayıcıya özgü cooldown'a, 429 anahtarı `Retry-After` başlığına (saniye veya HTTP tarihi) göre bekletilir. Ağ/timeout ve 5xx hatalarında anahtar kısa süreli bekletilerek havuzdaki diğer anahtar denenir; geçersiz istek veya OMDb'nin normal `Response: False` yanıtı başka anahtarla gereksiz yere tekrarlanmaz. Anahtar kümesi çalışma sırasında değişirse yerel rotasyon durumu yeni kümeye göre sıfırlanır. `getKeyHealth()` her anahtarın geçici bekleme durumunu yönetim tanılamasına ekler.
+
+Bu TMDB/OMDb sağlık durumu Vercel çalışan örneğinin belleğindedir; farklı Vercel instance'ları arasında ortak kota/lease değildir ve sağlayıcı kotasını artırmaz. TMDB ve OMDb limitleri kendi sağlayıcı kurallarına göre uygulanmalıdır. MDBList'in üç ayrı hesap için Turso'da tutulan kalıcı kota/worker havuzuna dokunulmamıştır.
+
+**Yorum verisi sınırı:** `mdblist.js`, MDBList API yanıtındaki `reviews` dizisini olduğu gibi aktarır. Uygulama ayrıca yerel bir kalite puanı/filtre eşiği uydurmaz; yalnızca MDBList'in döndürdüğü yorumlar kullanılır. Canlı API yanıtında alanın kapsamı doğrulanmadan tüm yorumların aynı kalite ölçütünden geçtiği iddia edilmemelidir.
+
+
+### TMDB / OMDb ortak anahtar durumu ve MDBList yorum kalite eşiği
+
+- `0057_provider_key_usage.sql` migrasyonu `provider_key_usage` tablosunu oluşturur. API anahtarlarının kendisi saklanmaz; yalnızca sağlayıcı adı, anahtar sırası, UTC dakika/gün kullanım sayacı, son HTTP durumu ve cooldown zamanı tutulur.
+- TMDB ve OMDb istekleri, anahtar seçmeden önce Turso üzerinde atomik rezervasyon yapar. Aynı Turso veritabanına bağlı farklı Vercel örnekleri aynı sayaçları ve cooldown kayıtlarını görür. Turso'daki ortak round-robin imleci istekleri farklı Vercel örnekleri arasında da anahtar havuzuna dağıtır. Bir anahtar 401, 429 veya geçici ağ/5xx hatası verirse bekleme süresi ortak tabloya yazılır. `/health` ve `/admin/stats` yanıtları hem süreç içi hem de Turso'daki ortak anahtar durumunu raporlar.
+- `settings.js` içindeki `sources.providerKeyState` bölümünden ortak durum takibi ve sağlayıcı başına dakika/gün yumuşak limitleri ayarlanır. Limit `0` ise kullanım sayılır ancak plan sınırı varsayılmadığı için otomatik kota kesmesi uygulanmaz. `requireSharedDatabase: true` iken Turso bağlantısı yoksa TMDB/OMDb anahtar seçimi güvenli biçimde hata verir; örnekler arası ortaklık sessizce devre dışı kalmaz.
+- MDBList yorumları `settings.js` içindeki `mdblist.reviewQuality` ölçütleriyle normalize edilir, asgari metin uzunluğu/kelime sayısı/anlamlı kelime çeşitliliği kontrolünden geçirilir, yinelenen metinler elenir ve üst sınır uygulanır. Arayüzün kullandığı `reviews` alanı yalnızca kabul edilen yorumları içerir; `review_quality` alınan/kabul edilen/reddedilen sayıları verir. Ham MDBList yanıtı kaynak denetimi için `raw_data` içinde korunur.
+- Yeni migration sırası MDBList 0053–0056 adımlarından sonra `0057_provider_key_usage.sql` şeklindedir. `npm run test:providers` ortak Turso rezervasyonunu, instance'lar arası cooldown paylaşımını ve MDBList yerel yorum eşiğini de sınar.

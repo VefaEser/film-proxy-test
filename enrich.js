@@ -3,6 +3,7 @@
 //         OMDb Country TMDB'yi EZMEZ (union yapılır, bilgi kaybı yok).
 import { tmdb, omdbBest, tavilySearchMany } from "./sources.js";
 import { callLLMWithFallback } from "./llm.js";
+import { fetchMDBListMovie } from "./mdblist.js";
 
 export async function enrichClassic(env, movie, staleFields, outerSignal) {
   const need = new Set(staleFields); const updates = {}; const covered = new Set();
@@ -137,6 +138,7 @@ export async function enrichClassic(env, movie, staleFields, outerSignal) {
         if (need.has("writers_ids")) { updates.writers_ids = crew.filter(c => c.department === "Writing" || c.job === "Writer").map(c => c.id); covered.add("writers_ids"); }
         if (need.has("producers")) { updates.producers = crew.filter(c => c.job === "Producer").map(sanitizePerson).filter(Boolean); covered.add("producers"); }
         if (need.has("cast")) { updates.cast = (credits.cast || []).slice(0, 8).map(sanitizePerson).filter(Boolean); covered.add("cast"); }
+        if (need.has("actor_count")) { updates.actor_count = (credits.cast || []).length; covered.add("actor_count"); }
         if (need.has("cast_ids")) { updates.cast_ids = (credits.cast || []).slice(0, 20).map(c => c.id); covered.add("cast_ids"); }
       }
       if (!movie.imdb_id && detail.imdb_id) movie.imdb_id = detail.imdb_id;
@@ -161,6 +163,16 @@ export async function enrichClassic(env, movie, staleFields, outerSignal) {
       if (need.has("rated")) { updates.rated = clean(data.Rated); covered.add("rated"); }
       if (need.has("awards")) { updates.awards = clean(data.Awards); covered.add("awards"); }
       if (need.has("metascore")) { updates.metascore = clean(data.Metascore); covered.add("metascore"); }
+      // OMDb ratings are kept under their own provenance; only matching measures feed shared filters.
+      const omdbRatings = Array.isArray(data.Ratings) ? data.Ratings : [];
+      const rt = omdbRatings.find(x => /rotten tomatoes/i.test(String(x.Source||"")));
+      const mc = omdbRatings.find(x => /metacritic/i.test(String(x.Source||"")));
+      updates.omdb_ratings = {
+        rotten_tomatoes_tomatometer: rt ? clean(rt.Value) : null,
+        metacritic_metascore: clean(data.Metascore),
+        source: "omdb", fetched_at: Math.floor(Date.now()/1000)
+      };
+      covered.add("omdb_ratings");
       if (need.has("boxOffice")) { updates.boxOffice = clean(data.BoxOffice); covered.add("boxOffice"); }
       if (need.has("omdb_poster")) { updates.omdb_poster = clean(data.Poster); covered.add("omdb_poster"); }
       // === OMDb'nin doğru imdbID'siyle TMDB'nin yanlış ID'sini ez ===
@@ -176,6 +188,77 @@ export async function enrichClassic(env, movie, staleFields, outerSignal) {
         covered.add("imdbID");
       }
     } catch (e) { console.warn("omdb enrich:", e.message); errors.push({ source: "omdb", error: String(e.message || e) }); }
+  }
+  // MDBList: ayrı kaynak nesnesi olarak saklanır; boş MDBList alanları diğer kaynakları ezmez.
+  const imdbId = movie.imdb_id || movie.imdbID || updates.imdb_id || updates.imdbID;
+  if (imdbId && (need.has("mdblist") || need.has("mdblist_ratings") || need.has("parents_guide") || need.has("actor_count") || need.has("awards"))) {
+    try {
+      const md = await fetchMDBListMovie(env, imdbId, outerSignal, { accountNo: movie._mdblistAccountNo });
+      if (md) {
+        const rawMDBListResponse = md.raw_data ?? null;
+        delete md.raw_data; // Raw payload lives in snapshots, not duplicated in movie_profiles.
+        updates.mdblist = md; covered.add("mdblist");
+        // Preserve each MDBList field as an independent source snapshot. This is
+        // additive: the existing normalized movie_profiles.mdblist object remains
+        // the canonical read path and OMDb/TMDB fields are never overwritten.
+        if (env.DB && movie.id != null) {
+          const snapshotFields = {
+            raw_response: rawMDBListResponse,
+            ratings: md.ratings ?? null,
+            parents_guide: md.parents_guide ?? null,
+            actor_count: md.actor_count ?? null,
+            awards: { won: md.awards_won ?? null, nominated: md.awards_nominated ?? null, text: md.awards_text ?? null },
+            reviews: md.reviews ?? [],
+            keywords: md.keywords ?? [],
+            formats: md.formats ?? {},
+            release_dates: md.release_dates ?? {},
+            justwatch: md.justwatch ?? null
+          };
+          const fetchedAt = Number(md.fetched_at || Math.floor(Date.now() / 1000));
+          for (const [sourceField, value] of Object.entries(snapshotFields)) {
+            try {
+              await env.DB.prepare(`INSERT INTO mdblist_source_snapshots
+                (movie_id, source_field, source_name, value_json, fetched_at, updated_at, data_version)
+                VALUES (?, ?, 'mdblist', ?, ?, ?, 1)
+                ON CONFLICT(movie_id, source_field, source_name) DO UPDATE SET
+                  value_json=excluded.value_json, fetched_at=excluded.fetched_at, updated_at=excluded.updated_at, data_version=excluded.data_version`)
+                .bind(String(movie.id), sourceField, JSON.stringify(value), fetchedAt, fetchedAt).run();
+            } catch (snapshotError) {
+              console.warn(`[enrich] MDBList snapshot ${sourceField}:`, snapshotError.message);
+            }
+          }
+        }
+        const tmdbKeywords = Array.isArray(updates.keywords) ? updates.keywords : (Array.isArray(movie.keywords) ? movie.keywords : []);
+        const mdKeywords = Array.isArray(md.keywords) ? md.keywords : [];
+        if (tmdbKeywords.length || mdKeywords.length) {
+          const seen = new Set();
+          updates.keywords = [...tmdbKeywords, ...mdKeywords].filter(v => {
+            const k = String(v).normalize("NFKC").trim().toLocaleLowerCase();
+            if (!k || seen.has(k)) return false;
+            seen.add(k);
+            return true;
+          });
+          updates.keywords_by_source = { tmdb: [...tmdbKeywords], mdblist: [...mdKeywords] };
+          covered.add("keywords");
+        }
+        if (updates.actor_count == null && md.actor_count != null) {
+          updates.actor_count = md.actor_count;
+          updates.actor_count_source = "mdblist";
+          covered.add("actor_count");
+        } else if (updates.actor_count == null && md.actor_count_tag_count != null) {
+          updates.actor_count = md.actor_count_tag_count;
+          updates.actor_count_source = "mdblist_keyword_tag";
+          covered.add("actor_count");
+        }
+        if (updates.actor_count != null && md.actor_count_tag_count != null) {
+          md.actor_count_validation = {
+            tmdb_count: updates.actor_count_source === "mdblist" || updates.actor_count_source === "mdblist_keyword_tag" ? null : updates.actor_count,
+            keyword_tag_count: md.actor_count_tag_count,
+            matches: updates.actor_count_source === "mdblist" || updates.actor_count_source === "mdblist_keyword_tag" ? null : updates.actor_count === md.actor_count_tag_count
+          };
+        }
+      }
+    } catch (e) { errors.push({source:"mdblist",error:String(e.message||e)}); }
   }
   return { updates, covered, errors };
 }

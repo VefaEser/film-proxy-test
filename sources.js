@@ -14,13 +14,24 @@ const keyRot = {
   tmdb:   { keys: [], current: 0, deadUntil: {} },
   tavily: { keys: [], current: 0, deadUntil: {} }
 };
-let keyRotInited = false;
-function initKeys(env) {
-  if (keyRotInited) return;
-  keyRot.omdb.keys = [env.OMDB_API_KEY, env.OMDB_API_KEY_2, env.OMDB_API_KEY_3].filter(Boolean);
-  keyRot.tmdb.keys = [env.TMDB_API_KEY, env.TMDB_API_KEY_2, env.TMDB_API_KEY_3].filter(Boolean);
-  keyRot.tavily.keys = [env.TAVILY_API_KEY, env.TAVILY_API_KEY_2, env.TAVILY_API_KEY_3].filter(Boolean);
-  keyRotInited = true;
+let keySignature = "";
+function initKeys(env = {}) {
+  // Vercel aynı isolate içinde birden fazla isteği çalıştırabilir. Anahtar kümesi
+  // değişmişse rotasyon/cooldown durumunu yeni küme için sıfırla; aynıysa sırayı koru.
+  const groups = {
+    omdb: [env.OMDB_API_KEY, env.OMDB_API_KEY_2, env.OMDB_API_KEY_3].filter(Boolean),
+    tmdb: [env.TMDB_API_KEY, env.TMDB_API_KEY_2, env.TMDB_API_KEY_3].filter(Boolean),
+    tavily: [env.TAVILY_API_KEY, env.TAVILY_API_KEY_2, env.TAVILY_API_KEY_3].filter(Boolean),
+  };
+  const signature = Object.entries(groups).map(([name, keys]) => `${name}:${keys.join("|")}`).join(";");
+  if (signature === keySignature) return;
+  for (const [name, keys] of Object.entries(groups)) {
+    keyRot[name].keys = keys;
+    keyRot[name].current = 0;
+    keyRot[name].deadUntil = {};
+    if (name === "omdb") keyRot[name].dead401 = 0;
+  }
+  keySignature = signature;
 }
 function pickKey(provider) {
   const rot = keyRot[provider];
@@ -32,17 +43,114 @@ function pickKey(provider) {
   }
   return null;
 }
-function markKeyDead(provider, index, durationMs) { keyRot[provider].deadUntil[index] = Date.now() + durationMs; }
+function markKeyDead(provider, index, durationMs) {
+  keyRot[provider].deadUntil[index] = Date.now() + Math.max(1000, Number(durationMs) || 1000);
+}
+
+// Atomik rezervasyon: aynı Turso veritabanını kullanan ayrı Vercel örnekleri
+// aynı sağlayıcı anahtarının dakika/gün sayaçlarını ve cooldown durumunu paylaşır.
+const providerKeyStateCfg = SETTINGS.sources.providerKeyState;
+async function reserveSharedProviderKey(env, provider, index) {
+  if (!providerKeyStateCfg?.enabled) return true;
+  if (!env?.DB) {
+    if (providerKeyStateCfg.requireSharedDatabase) throw new Error(`${provider.toUpperCase()}: ortak anahtar kotası için Turso bağlantısı gerekli.`);
+    return true;
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  const minuteBucket = Math.floor(nowSec / 60) * 60;
+  const dayUtc = new Date(nowSec * 1000).toISOString().slice(0, 10);
+  const limits = providerKeyStateCfg.providers?.[provider] || {};
+  const result = await env.DB.prepare(`
+    INSERT INTO provider_key_usage
+      (provider,key_index,minute_bucket,minute_count,day_utc,day_count,cooldown_until,last_status,updated_at)
+    VALUES(?,?,?,1,?,1,0,NULL,?)
+    ON CONFLICT(provider,key_index) DO UPDATE SET
+      minute_count=CASE WHEN provider_key_usage.minute_bucket=excluded.minute_bucket THEN provider_key_usage.minute_count+1 ELSE 1 END,
+      minute_bucket=excluded.minute_bucket,
+      day_count=CASE WHEN provider_key_usage.day_utc=excluded.day_utc THEN provider_key_usage.day_count+1 ELSE 1 END,
+      day_utc=excluded.day_utc,
+      updated_at=excluded.updated_at
+    WHERE provider_key_usage.cooldown_until<=excluded.updated_at
+      AND (?=0 OR CASE WHEN provider_key_usage.minute_bucket=excluded.minute_bucket THEN provider_key_usage.minute_count ELSE 0 END < ?)
+      AND (?=0 OR CASE WHEN provider_key_usage.day_utc=excluded.day_utc THEN provider_key_usage.day_count ELSE 0 END < ?)
+  `).bind(provider, index + 1, minuteBucket, dayUtc, nowSec,
+    Number(limits.maxRequestsPerMinutePerKey || 0), Number(limits.maxRequestsPerMinutePerKey || 0),
+    Number(limits.maxRequestsPerDayPerKey || 0), Number(limits.maxRequestsPerDayPerKey || 0)).run();
+  return Number(result?.meta?.changes ?? result?.rowsAffected ?? 0) > 0;
+}
+async function nextSharedProviderKeyIndex(env, provider, keyCount) {
+  if (providerKeyStateCfg?.enabled && env?.DB) {
+    const row = await env.DB.prepare(`
+      INSERT INTO provider_key_rotation(provider,last_index) VALUES(?,1)
+      ON CONFLICT(provider) DO UPDATE SET last_index=CASE WHEN provider_key_rotation.last_index>=? THEN 1 ELSE provider_key_rotation.last_index+1 END
+      RETURNING last_index
+    `).bind(provider, keyCount).first();
+    const index = Number(row?.last_index || 0) - 1;
+    return index >= 0 && index < keyCount ? index : null;
+  }
+  const rot = keyRot[provider];
+  const index = rot.current % keyCount;
+  rot.current = (index + 1) % keyCount;
+  return index;
+}
+async function pickSharedProviderKey(env, provider) {
+  const rot = keyRot[provider];
+  if (!rot.keys.length) return null;
+  const tried = new Set();
+  for (let i = 0; i < rot.keys.length; i++) {
+    const index = await nextSharedProviderKeyIndex(env, provider, rot.keys.length);
+    if (index == null || tried.has(index)) break;
+    tried.add(index);
+    if (Date.now() < (rot.deadUntil[index] || 0)) continue;
+    if (await reserveSharedProviderKey(env, provider, index)) return { key: rot.keys[index], index };
+  }
+  return null;
+}
+async function markSharedProviderKeyDead(env, provider, index, durationMs, status = null) {
+  const until = Date.now() + Math.max(1000, Number(durationMs) || 1000);
+  markKeyDead(provider, index, until - Date.now());
+  if (!env?.DB || !providerKeyStateCfg?.enabled) return;
+  await env.DB.prepare(`UPDATE provider_key_usage SET cooldown_until=MAX(cooldown_until,?),last_status=?,updated_at=? WHERE provider=? AND key_index=?`)
+    .bind(Math.ceil(until / 1000), status, Math.floor(Date.now() / 1000), provider, index + 1).run();
+}
+function isRetryableProviderError(error) {
+  return !error?.status || error.status === 408 || error.status === 425 || error.status === 429 || error.status >= 500;
+}
 export function getKeyHealth() {
   return {
-    omdb:   { total: keyRot.omdb.keys.length, dead: Object.keys(keyRot.omdb.deadUntil).filter(i => keyRot.omdb.deadUntil[i] > Date.now()).length, dead401: keyRot.omdb.dead401 },
-    tmdb:   { total: keyRot.tmdb.keys.length, dead: Object.keys(keyRot.tmdb.deadUntil).filter(i => keyRot.tmdb.deadUntil[i] > Date.now()).length },
+    omdb:   { total: keyRot.omdb.keys.length, available: keyRot.omdb.keys.length - Object.keys(keyRot.omdb.deadUntil).filter(i => keyRot.omdb.deadUntil[i] > Date.now()).length, dead: Object.keys(keyRot.omdb.deadUntil).filter(i => keyRot.omdb.deadUntil[i] > Date.now()).length, dead401: keyRot.omdb.dead401, cooldowns: Object.fromEntries(Object.entries(keyRot.omdb.deadUntil).map(([i, until]) => [Number(i) + 1, Math.max(0, until - Date.now())])) },
+    tmdb:   { total: keyRot.tmdb.keys.length, available: keyRot.tmdb.keys.length - Object.keys(keyRot.tmdb.deadUntil).filter(i => keyRot.tmdb.deadUntil[i] > Date.now()).length, dead: Object.keys(keyRot.tmdb.deadUntil).filter(i => keyRot.tmdb.deadUntil[i] > Date.now()).length, cooldowns: Object.fromEntries(Object.entries(keyRot.tmdb.deadUntil).map(([i, until]) => [Number(i) + 1, Math.max(0, until - Date.now())])) },
     tavily: {
       total: keyRot.tavily.keys.length,
       dead: tavilyManager.getStats().filter((item) => item.cooldownMsRemaining > 0).length,
       keys: tavilyManager.getStats()
     }
   };
+}
+
+export async function getSharedKeyHealth(env) {
+  const local = getKeyHealth();
+  if (!env?.DB || !providerKeyStateCfg?.enabled) return { ...local, shared: { enabled: false, reason: "Turso ortak durum bağlantısı yok." } };
+  try {
+    const providers = {};
+    for (const provider of ["tmdb", "omdb"]) {
+      const result = await env.DB.prepare(`SELECT key_index,minute_bucket,minute_count,day_utc,day_count,cooldown_until,last_status,updated_at FROM provider_key_usage WHERE provider=? ORDER BY key_index`).bind(provider).all();
+      providers[provider] = (result?.results || []).map(row => ({
+        keyIndex: Number(row.key_index),
+        minuteBucket: Number(row.minute_bucket || 0),
+        minuteCount: Number(row.minute_count || 0),
+        dayUtc: row.day_utc || null,
+        dayCount: Number(row.day_count || 0),
+        cooldownUntil: Number(row.cooldown_until || 0),
+        cooldownSecondsRemaining: Math.max(0, Number(row.cooldown_until || 0) - Math.floor(Date.now() / 1000)),
+        lastStatus: row.last_status == null ? null : Number(row.last_status),
+        updatedAt: Number(row.updated_at || 0),
+      }));
+    }
+    return { ...local, shared: { enabled: true, providers } };
+  } catch (error) {
+    return { ...local, shared: { enabled: true, error: String(error?.message || error) } };
+  }
 }
 
 async function fetchJSON(url, options = {}, label = "Uzak servis", timeoutMs = SETTINGS.sources.defaultFetchTimeoutMs, outerSignal) {
@@ -59,7 +167,12 @@ async function fetchJSON(url, options = {}, label = "Uzak servis", timeoutMs = S
   if (!res.ok) {
     const err = new Error(`${label}: HTTP ${res.status} ${body.slice(0, 300)}`);
     err.status = res.status;
-    if (res.status === 429) { const retryAfter = Number(res.headers.get("retry-after") || 0); err.retryAfterMs = retryAfter > 0 ? retryAfter * 1000 : SETTINGS.sources.retryAfterFallbackMs; }
+    if (res.status === 429) {
+      const retryHeader = res.headers.get("retry-after") || "";
+      const retrySeconds = Number(retryHeader);
+      const retryDate = Date.parse(retryHeader);
+      err.retryAfterMs = retrySeconds > 0 ? retrySeconds * 1000 : (Number.isFinite(retryDate) ? Math.max(1000, retryDate - Date.now()) : SETTINGS.sources.retryAfterFallbackMs);
+    }
     throw err;
   }
   if (!data) throw new Error(`${label}: JSON yanıtı alınamadı`);
@@ -71,7 +184,7 @@ export async function tmdb(env, path, params = {}, outerSignal) {
   if (!keyRot.tmdb.keys.length) throw new Error("TMDB_API_KEY tanımlı değil.");
   const tried = new Set(); let lastErr = null;
   for (let attempt = 0; attempt < keyRot.tmdb.keys.length; attempt++) {
-    const picked = pickKey("tmdb");
+    const picked = await pickSharedProviderKey(env, "tmdb");
     if (!picked || tried.has(picked.index)) break;
     tried.add(picked.index);
     const url = new URL(TMDB_BASE + path);
@@ -81,8 +194,9 @@ export async function tmdb(env, path, params = {}, outerSignal) {
       return await fetchJSON(url.toString(), {}, "TMDB", SETTINGS.sources.providerTimeoutMs.tmdb, outerSignal);
     } catch (e) {
       lastErr = e;
-      if (e.status === 401) { markKeyDead("tmdb", picked.index, 86400000); console.warn(`[tmdb] key#${picked.index} 401 → 24 saat devre dışı`); continue; }
-      if (e.status === 429) { markKeyDead("tmdb", picked.index, e.retryAfterMs || 60000); console.warn(`[tmdb] key#${picked.index} 429 → bekletiliyor`); continue; }
+      if (e.status === 401) { await markSharedProviderKeyDead(env, "tmdb", picked.index, SETTINGS.sources.keyCooldownMs.tmdbUnauthorized, 401); console.warn(`[tmdb] key#${picked.index + 1} 401 → 24 saat devre dışı`); continue; }
+      if (e.status === 429) { await markSharedProviderKeyDead(env, "tmdb", picked.index, e.retryAfterMs || SETTINGS.sources.retryAfterFallbackMs, 429); console.warn(`[tmdb] key#${picked.index + 1} 429 → bekletiliyor`); continue; }
+      if (isRetryableProviderError(e)) { await markSharedProviderKeyDead(env, "tmdb", picked.index, SETTINGS.sources.keyCooldownMs.transientFailure, e.status || 0); console.warn(`[tmdb] key#${picked.index + 1} geçici hata → kısa süre bekletiliyor`); continue; }
       throw e;
     }
   }
@@ -148,7 +262,7 @@ export async function omdb(env, params, outerSignal) {
 
   const tried = new Set(); let lastErr = null; let all401 = true;
   for (let attempt = 0; attempt < keyRot.omdb.keys.length; attempt++) {
-    const picked = pickKey("omdb");
+    const picked = await pickSharedProviderKey(env, "omdb");
     if (!picked || tried.has(picked.index)) break;
     tried.add(picked.index);
     const url = new URL("https://www.omdbapi.com/");
@@ -156,18 +270,25 @@ export async function omdb(env, params, outerSignal) {
     for (const [k, v] of Object.entries(params)) if (v) url.searchParams.set(k, v);
     try {
       const data = await fetchJSON(url.toString(), {}, "OMDb", SETTINGS.sources.providerTimeoutMs.omdb, outerSignal);
-      if (data.Response === "False") throw new Error(data.Error || "OMDb sonucu bulunamadı.");
+      if (data.Response === "False") {
+        const apiError = new Error(data.Error || "OMDb sonucu bulunamadı.");
+        apiError.nonRetryable = true;
+        throw apiError;
+      }
       // === YENİ: başarılı yanıtı cache'e at ===
       omdbCacheSet(cacheKey, data);
       return data;
     } catch (e) {
       lastErr = e;
-      if (e.status === 401) { markKeyDead("omdb", picked.index, OMDb_DEAD_MS); console.warn(`[omdb] key#${picked.index} 401 → 1 saat devre dışı`); continue; }
-      if (e.status === 429) { markKeyDead("omdb", picked.index, e.retryAfterMs || 60000); console.warn(`[omdb] key#${picked.index} 429 → bekletiliyor`); all401 = false; continue; }
+      if (e.nonRetryable) throw e;
+      if (e.status === 401) { await markSharedProviderKeyDead(env, "omdb", picked.index, OMDb_DEAD_MS, 401); console.warn(`[omdb] key#${picked.index + 1} 401 → 1 saat devre dışı`); continue; }
+      if (e.status === 429) { await markSharedProviderKeyDead(env, "omdb", picked.index, e.retryAfterMs || SETTINGS.sources.retryAfterFallbackMs, 429); console.warn(`[omdb] key#${picked.index + 1} 429 → bekletiliyor`); all401 = false; continue; }
       all401 = false;
+      if (isRetryableProviderError(e)) { await markSharedProviderKeyDead(env, "omdb", picked.index, SETTINGS.sources.keyCooldownMs.transientFailure, e.status || 0); console.warn(`[omdb] key#${picked.index + 1} geçici hata → kısa süre bekletiliyor`); continue; }
+      throw e;
     }
   }
-  if (all401 && tried.size > 0) { keyRot.omdb.dead401 = Date.now() + OMDb_DEAD_MS; console.error("[omdb] tüm anahtarlar 401 — 1 saat devre dışı"); }
+  if (all401 && tried.size === keyRot.omdb.keys.length && tried.size > 0) { keyRot.omdb.dead401 = Date.now() + OMDb_DEAD_MS; console.error("[omdb] tüm anahtarlar 401 — 1 saat devre dışı"); }
   throw lastErr || new Error("OMDb: tüm anahtarlar tükendi");
 }
 

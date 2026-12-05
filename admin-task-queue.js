@@ -1,6 +1,9 @@
 // Durable, at-least-once admin task queue backed by Turso.
 import { handleMovieDetails } from "./research.js";
 import { bulkRemoveListRows } from "./users.js";
+import { enrichClassic } from "./enrich.js";
+import { getProfileRow, putProfileRow, putFieldRows } from "./db.js";
+import SETTINGS from "./settings.js";
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -15,7 +18,8 @@ async function taskPermissionStillValid(env, task) {
     delete_csv_cards: "csv_cards_bulk_delete",
     remove_external_import: "external_import_bulk_remove",
     delete_external_import: "external_import_bulk_delete",
-    delete_list: null
+    delete_list: null,
+    mdblist_enrich: "db_cards_bulk_refresh"
   };
   let permission = permissionByType[task.task_type] || null;
   if (task.task_type === "delete_list") {
@@ -56,12 +60,13 @@ async function refreshTaskSummary(env, taskId) {
   `).bind(taskId, taskId, taskId, taskId, ts, taskId, ts, taskId).run();
 }
 
-async function processOne(env, onlyTaskId = null) {
+async function processOne(env, onlyTaskId = null, accountNo = null) {
   const ts = now();
   // Atomic claim: one invocation owns one item. Expired leases are reclaimed.
   const item = await env.DB.prepare(`
     UPDATE admin_task_items
     SET status = 'running',
+        payload_json = CASE WHEN ? IS NOT NULL AND json_extract(payload_json, '$.accountNo') IS NULL THEN json_set(payload_json, '$.accountNo', ?) ELSE payload_json END,
         attempts = attempts + 1,
         lease_until = ?,
         started_at = COALESCE(started_at, ?),
@@ -72,6 +77,7 @@ async function processOne(env, onlyTaskId = null) {
       JOIN admin_tasks t ON t.id = i.task_id
       WHERE t.status = 'running'
         AND (? IS NULL OR t.id = ?)
+        AND ((? IS NULL AND t.task_type != 'mdblist_enrich') OR (? IS NOT NULL AND t.task_type = 'mdblist_enrich' AND (json_extract(i.payload_json, '$.accountNo') IS NULL OR CAST(json_extract(i.payload_json, '$.accountNo') AS INTEGER) = ?)))
         AND (i.status = 'pending' OR (i.status = 'running' AND i.lease_until < ?))
         AND (
           COALESCE(json_extract(i.payload_json, '$.finalize'), 0) != 1
@@ -87,7 +93,7 @@ async function processOne(env, onlyTaskId = null) {
       LIMIT 1
     )
     RETURNING *
-  `).bind(ts + 600, ts, ts, onlyTaskId, onlyTaskId, ts).first();
+  `).bind(accountNo, accountNo, ts + 600, ts, ts, onlyTaskId, onlyTaskId, accountNo, accountNo, accountNo, ts).first();
 
   if (!item) return false;
 
@@ -103,6 +109,7 @@ async function processOne(env, onlyTaskId = null) {
     return true;
   }
 
+  let accountPoolBlocked = false;
   try {
     if (!(await taskPermissionStillValid(env, task))) {
       throw new Error("Görev sahibinin ilgili işlem yetkisi kaldırılmış.");
@@ -111,7 +118,26 @@ async function processOne(env, onlyTaskId = null) {
     const payload = JSON.parse(item.payload_json || "{}");
     const movieId = String(payload.movieId || "");
 
-    if (task.task_type === "delete_cards" || task.task_type === "delete_csv_cards") {
+    if (task.task_type === "mdblist_enrich") {
+      if (!movieId) throw new Error("MDBList görevi için movieId bulunamadı.");
+      const existing = await getProfileRow(env, movieId);
+      if (!existing?.data) throw new Error("Film profili bulunamadı; önce film kartı oluşturulmalı.");
+      const numericId = Number(String(movieId).replace(/^tmdb:/, ""));
+      if (!Number.isFinite(numericId) || numericId <= 0) throw new Error("MDBList görevi yalnızca TMDB kimlikli film profillerini destekler.");
+      const movie = { ...existing.data, id: numericId, _mdblistAccountNo: Number(payload.accountNo) };
+      const result = await enrichClassic(env, movie, ["mdblist", "actor_count"], null);
+      if (!result.updates?.mdblist) {
+        const detail = (result.errors || []).map(x => x.error).filter(Boolean).join("; ");
+        throw new Error(detail || "MDBList yanıtında film verisi alınamadı.");
+      }
+      const merged = { ...existing.data, ...result.updates };
+      if (movie.imdb_id && !merged.imdb_id) merged.imdb_id = movie.imdb_id;
+      await putProfileRow(env, movieId, existing.data.title, existing.data.year, merged, false);
+      const fields = ["mdblist"];
+      const sourceLookup = { mdblist: "mdblist" };
+      if (result.updates.actor_count != null) { fields.push("actor_count"); sourceLookup.actor_count = result.updates.actor_count_source || "tmdb"; }
+      await putFieldRows(env, movieId, fields, sourceLookup);
+    } else if (task.task_type === "delete_cards" || task.task_type === "delete_csv_cards") {
       await env.DB.batch([
         env.DB.prepare("DELETE FROM movie_profile_fields WHERE movie_id = ?").bind(movieId),
         env.DB.prepare("DELETE FROM movie_profiles WHERE movie_id = ?").bind(movieId),
@@ -173,16 +199,19 @@ async function processOne(env, onlyTaskId = null) {
     `).bind(now(), now(), item.id).run();
   } catch (error) {
     const message = String(error?.message || error).slice(0, 1000);
-    const terminal = Number(item.attempts || 0) >= 3 || error?.code === "ambiguous";
+    accountPoolBlocked = task.task_type === "mdblist_enrich" && /quota|kota|beklemede|cooldown|429|yetkisiz/i.test(message);
+    const terminal = !accountPoolBlocked && (Number(item.attempts || 0) >= Number(SETTINGS.mdblist?.taskMaxAttempts || 4) || error?.code === "ambiguous");
     await env.DB.prepare(`
       UPDATE admin_task_items
       SET status=?, lease_until=NULL, last_error=?, updated_at=?,
+          payload_json=CASE WHEN ?=1 THEN json_remove(payload_json,'$.accountNo') ELSE payload_json END,
           finished_at=CASE WHEN ? = 1 THEN ? ELSE NULL END
       WHERE id=? AND status='running'
     `).bind(
       terminal ? "failed" : "pending",
       message,
       now(),
+      accountPoolBlocked ? 1 : 0,
       terminal ? 1 : 0,
       now(),
       item.id
@@ -191,7 +220,59 @@ async function processOne(env, onlyTaskId = null) {
   }
 
   await refreshTaskSummary(env, task.id);
-  return true;
+  return !accountPoolBlocked;
+}
+
+async function acquireMDBListWorkerLease(env, accountNo) {
+  const ts = now();
+  const workerId = `mdbl-${accountNo}-${crypto.randomUUID()}`;
+  const leaseSeconds = Number(SETTINGS.mdblist?.workerLeaseSeconds || 900);
+  await env.DB.prepare("DELETE FROM mdblist_worker_leases WHERE lease_until < ?").bind(ts).run();
+  const result = await env.DB.prepare(`
+    INSERT INTO mdblist_worker_leases(worker_id,account_no,lease_until,created_at)
+    SELECT ?,?,?,?
+    WHERE (SELECT COUNT(*) FROM mdblist_worker_leases WHERE account_no=? AND lease_until>=?) < ?
+  `).bind(workerId, accountNo, ts + leaseSeconds, ts, accountNo, ts, Number(SETTINGS.mdblist?.workerConcurrencyPerAccount || 1)).run();
+  return Number(result?.meta?.changes || 0) > 0 ? workerId : null;
+}
+
+async function runMDBListAccountPool(env, accountNo, maxItems, onlyTaskId) {
+  const key = String(env[`MDBL_API_KEY_${accountNo}`] || "").trim();
+  if (!key) return 0;
+  const concurrency = Math.max(1, Math.min(5, Number(SETTINGS.mdblist?.workerConcurrencyPerAccount || 1)));
+  const itemLimit = Math.max(1, Math.min(maxItems, Number(SETTINGS.mdblist?.workerItemsPerInvocation || 3)));
+  const workers = Array.from({ length: concurrency }, async () => {
+    const leaseId = await acquireMDBListWorkerLease(env, accountNo);
+    if (!leaseId) return 0;
+    let processed = 0;
+    try {
+      for (let i = 0; i < itemLimit; i++) {
+        const didWork = await processOne(env, onlyTaskId, accountNo);
+        if (!didWork) break;
+        processed++;
+      }
+      return processed;
+    } finally {
+      await env.DB.prepare("DELETE FROM mdblist_worker_leases WHERE worker_id=?").bind(leaseId).run().catch(() => {});
+    }
+  });
+  return (await Promise.all(workers)).reduce((sum, value) => sum + value, 0);
+}
+
+/** Eski MDBList kaynak snapshot kayıtlarını merkezi mdblist retention süresine göre temizler. */
+export async function cleanupMDBListSourceSnapshots(env) {
+  if (!env?.DB) return { deleted: 0, skipped: true };
+  const retentionDays = Math.max(1, Number(SETTINGS.retention?.fieldDays?.mdblist || 30));
+  const batchSize = Math.max(1, Math.min(5000, Number(SETTINGS.retention?.mdblistSnapshotCleanupBatchSize || 1000)));
+  const cutoff = now() - retentionDays * 86400;
+  const result = await env.DB.prepare(`
+    DELETE FROM mdblist_source_snapshots
+    WHERE rowid IN (
+      SELECT rowid FROM mdblist_source_snapshots
+      WHERE fetched_at < ? ORDER BY fetched_at ASC LIMIT ?
+    )
+  `).bind(cutoff, batchSize).run();
+  return { deleted: Number(result?.meta?.changes || 0), retentionDays, batchSize };
 }
 
 export async function processAdminTaskQueue(env, maxItems = 1, onlyTaskId = null) {
@@ -199,9 +280,25 @@ export async function processAdminTaskQueue(env, maxItems = 1, onlyTaskId = null
   const limit = Math.max(1, Math.min(5, Number(maxItems) || 1));
   let processed = 0;
   for (let i = 0; i < limit; i++) {
-    const didWork = await processOne(env, onlyTaskId);
+    const didWork = await processOne(env, onlyTaskId, null);
     if (!didWork) break;
     processed++;
   }
-  return { processed };
+  for (let accountNo = 1; accountNo <= 3; accountNo++) {
+    if (String(env[`MDBL_API_KEY_${accountNo}`] || "").trim()) continue;
+    await env.DB.prepare(`
+      UPDATE admin_task_items SET payload_json=json_remove(payload_json,'$.accountNo'),updated_at=?
+      WHERE status='pending' AND CAST(json_extract(payload_json,'$.accountNo') AS INTEGER)=?
+        AND task_id IN (SELECT id FROM admin_tasks WHERE task_type='mdblist_enrich' AND status='running')
+    `).bind(now(), accountNo).run();
+  }
+  const pendingMDBList = await env.DB.prepare(`SELECT 1 FROM admin_tasks WHERE task_type='mdblist_enrich' AND status='running' AND (? IS NULL OR id=?) LIMIT 1`).bind(onlyTaskId, onlyTaskId).first();
+  const accountResults = pendingMDBList
+    ? await Promise.all([1, 2, 3].map(accountNo => runMDBListAccountPool(env, accountNo, limit, onlyTaskId)))
+    : [0, 0, 0];
+  // Retention cleanup shares the existing scheduled admin-task invocation; no new scheduler/queue is introduced.
+  let snapshotCleanup = { deleted: 0 };
+  try { snapshotCleanup = await cleanupMDBListSourceSnapshots(env); }
+  catch (error) { console.warn("[mdblist-snapshot-retention]", error?.message || error); }
+  return { processed: processed + accountResults.reduce((sum, value) => sum + value, 0), regularProcessed: processed, mdblistProcessed: accountResults.reduce((sum, value) => sum + value, 0), mdblistByAccount: accountResults.map((count, index) => ({ account: index + 1, processed: count })), mdblistSnapshotCleanup: snapshotCleanup };
 }

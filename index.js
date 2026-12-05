@@ -13,11 +13,12 @@ import { handleUser } from "./users.js";
 import { handleSocial } from "./social.js";
 import { handleAdmin } from "./admin.js";
 import { processAdminTaskQueue } from "./admin-task-queue.js";
+import { getMDBListAccountStatus } from "./mdblist.js";
 import {
   GEMINI_MODEL_DEFAULT, GROQ_MODEL_DEFAULT, buildGeminiChain, buildGroqChain,
   isAdmin, response, jsonError, omdb, tmdbRoute, handleImages, handleMovieDetails, handleResearchStream,
   getAllConfig, getLlmStats, getActiveDeadKeys, getFilterInfoAll, getAllStaticOptions,
-  getMovieLists, metatakeExtended, filmmapLocations, deadKeysCache, safeJSON, getKeyHealth,
+  getMovieLists, metatakeExtended, filmmapLocations, deadKeysCache, safeJSON, getKeyHealth, getSharedKeyHealth,
   getTavilyHealth, tmdb, getSiteRatingForMovie, analyzeVisualMovie
 } from "./worker-core.js";
 
@@ -299,6 +300,13 @@ const url = _u;
 
 try {
 
+    if (url.pathname === "/admin/mdblist-status") {
+      if (request.method !== "GET") return jsonError("GET gerekli.", 405);
+      const auth = await requireAdminEither(env, request);
+      if (!auth) return jsonError("Yetkisiz.", 401);
+      return response({ ok: true, accounts: await getMDBListAccountStatus(env) });
+    }
+
     // MDBList API anahtarlarını tek tek test eder.
     if (url.pathname === "/admin/mdblist-key-test") {
       if (request.method !== "POST") {
@@ -401,13 +409,7 @@ try {
     }
 
     if (url.pathname === "/health") {
-      const keyHealth = (() => {
-        try {
-          return getKeyHealth();
-        } catch {
-          return {};
-        }
-      })();
+      const keyHealth = await getSharedKeyHealth(env);
 
       return response({
         ok: true,
@@ -699,13 +701,7 @@ try {
       return response({
         stats: await getLlmStats(env),
         deadKeys: await getActiveDeadKeys(env),
-        keyHealth: (() => {
-          try {
-            return getKeyHealth();
-          } catch {
-            return {};
-          }
-        })()
+        keyHealth: await getSharedKeyHealth(env)
       });
     }
 

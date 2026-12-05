@@ -279,7 +279,17 @@ function passesLocalFilters(profile, filters) {
   }
   if (filters.runtimeMin != null && runtime != null && runtime < filters.runtimeMin) return false;
   if (filters.runtimeMax != null && runtime != null && runtime > filters.runtimeMax) return false;
-  if (filters.metascoreMin != null || filters.metascoreMax != null) { const v = toNum(profile.metascore); if (v == null) { if (!includeUnknown) return false; } else if ((filters.metascoreMin != null && v < filters.metascoreMin) || (filters.metascoreMax != null && v > filters.metascoreMax)) return false; }
+  const scoreFields = ["rotten_tomatoes_tomatometer","rotten_tomatoes_popcornmeter","metacritic_metascore","metacritic_user_score"];
+  for (const field of scoreFields) {
+    const base = ({rotten_tomatoes_tomatometer:"tomatometer",rotten_tomatoes_popcornmeter:"popcornmeter",metacritic_metascore:"metascore",metacritic_user_score:"user_score"})[field];
+    const min = filters[base+"Min"], max = filters[base+"Max"];
+    if (min != null || max != null) {
+      const sources = [...new Set([toNum(profile.mdblist?.ratings?.[field]?.value), field==="rotten_tomatoes_tomatometer"?toNum(profile.omdb_ratings?.rotten_tomatoes_tomatometer):null, field==="metacritic_metascore"?toNum(profile.omdb_ratings?.metacritic_metascore):null, field==="metacritic_metascore"?toNum(profile.metascore):null].filter(v=>v!=null))];
+      if(!sources.length){if(!includeUnknown)return false;}
+      else if(!sources.some(v=>(min==null||v>=min)&&(max==null||v<=max)))return false;
+    }
+  }
+  if(filters.actorCountMin!=null||filters.actorCountMax!=null){const v=toNum(profile.actor_count??profile.mdblist?.actor_count);if(v==null){if(!includeUnknown)return false;}else if((filters.actorCountMin!=null&&v<filters.actorCountMin)||(filters.actorCountMax!=null&&v>filters.actorCountMax))return false;}
   const gross = toNum(profile.boxOffice) ?? toNum(profile.revenue);
   if (filters.revenueMin != null || filters.revenueMax != null) { if (gross == null) { if (!includeUnknown) return false; } else if ((filters.revenueMin != null && gross < filters.revenueMin) || (filters.revenueMax != null && gross > filters.revenueMax)) return false; }
   if (filters.budgetMin != null || filters.budgetMax != null) { const v = toNum(profile.budget); if (v == null) { if (!includeUnknown) return false; } else if ((filters.budgetMin != null && v < filters.budgetMin) || (filters.budgetMax != null && v > filters.budgetMax)) return false; }

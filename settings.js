@@ -228,6 +228,34 @@ const SETTINGS = {
   },
 
   // Bu ayar, sources değerini belirler. Değeri değiştirirken ilgili frontend/backend kodunun aynı anahtarı nasıl kullandığını ve kabul ettiği biçimi kontrol edin.
+  mdblist: {
+    enabled: true,
+    apiBaseUrl: "https://api.mdblist.com",
+    accountCount: 3,
+    requestTimeoutMs: 15000,
+    maxAttempts: 3,
+    retryBaseDelayMs: 1500,
+    accountCooldownSeconds: 900,
+    dailySoftLimit: 900,
+    shortWindowSeconds: 300,
+    shortWindowSoftLimit: 900,
+    workerConcurrencyPerAccount: 1,
+    workerLeaseSeconds: 180,
+    workerItemsPerInvocation: 3,
+    taskMaxAttempts: 4,
+    parentGuideSources: ["imdb", "commonsense", "community_votes", "ai_estimates"],
+    // MDBList yorumları UI'ya aktarılmadan önce yerel kalite kontrolünden geçirilir.
+    reviewQuality: {
+      enabled: true,
+      minimumTextChars: 120,
+      minimumWords: 20,
+      minimumUniqueWordRatio: 0.35,
+      maximumItems: 30,
+      deduplicate: true,
+    },
+    fieldsTtlDays: 30,
+  },
+
   sources: {
     // Kaynak isteği için ayrıca süre tanımlanmamışsa kullanılacak genel zaman aşımıdır (milisaniye).
     defaultFetchTimeoutMs: 18000,
@@ -317,8 +345,21 @@ const SETTINGS = {
       tmdbUnauthorized: 86400000,
       // OMDb yetkilendirme hatası veren anahtarın tekrar denenmeden önce bekletileceği süredir.
       omdbUnauthorized: 3600000,
+      // TMDB/OMDb geçici ağ veya 5xx hatası veren anahtarın kısa süre bekletilme süresidir.
+      transientFailure: 30000,
       // Tavily yetkilendirme hatası veren anahtarın tekrar denenmeden önce bekletileceği süredir.
       tavilyUnauthorized: 3600000,
+    },
+    // TMDB ve OMDb anahtarlarının kota/kullanım durumları tüm Vercel örnekleri arasında Turso'da paylaşılır.
+    providerKeyState: {
+      enabled: true,
+      requireSharedDatabase: true,
+      providers: {
+        // Sıfır limit, yalnızca sayım yapılacağı ve yerel bir kota varsayılmayacağı anlamına gelir.
+        tmdb: { maxRequestsPerMinutePerKey: 0, maxRequestsPerDayPerKey: 0 },
+        // OMDb plan kotası hesaba göre değişebilir; gerçek sınır bilinmediğinden varsayılan olarak zorlanmaz.
+        omdb: { maxRequestsPerMinutePerKey: 0, maxRequestsPerDayPerKey: 0 },
+      },
     },
     // Bu ayar, query limits değerini belirler. Değeri değiştirirken ilgili frontend/backend kodunun aynı anahtarı nasıl kullandığını ve kabul ettiği biçimi kontrol edin.
     queryLimits: {
@@ -427,7 +468,11 @@ const SETTINGS = {
   // Bu ayar, retention değerini belirler. Değeri değiştirirken ilgili frontend/backend kodunun aynı anahtarı nasıl kullandığını ve kabul ettiği biçimi kontrol edin.
   retention: {
     // Kaynak alanlarına ait verilerin saklanabileceği sürelerdir (gün); süre sonunda eski veriler yenilenebilir/temizlenebilir.
+    // MDBList kaynak snapshot temizliğinde tek çalıştırmada silinecek azami satır sayısıdır.
+    mdblistSnapshotCleanupBatchSize: 1000,
     fieldDays: {
+      // MDBList kaynaklı alanların saklanma süresidir (gün).
+      mdblist: 30,
       // TMDB kaynaklı alanların saklanma süresidir (gün).
       tmdb: 90,
       // LLM/AI kaynaklı alanların saklanma süresidir (gün).

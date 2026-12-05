@@ -11,7 +11,7 @@ const days = (n) => n * 86400;
 const sourceDays = (source, field) => days(
   SETTINGS.retention.fieldOverridesDays[field] ?? SETTINGS.retention.fieldDays[source] ?? 90
 );
-export const SCHEMA_VERSION = 14;
+export const SCHEMA_VERSION = 15;
 export const FILTER_CACHE_VERSION = Object.freeze({ schema: SCHEMA_VERSION, taxonomy: TAXONOMY_VERSION });
 
 export const CHARACTER_TRAITS_LIST = [
@@ -36,6 +36,9 @@ export const FAMILY_TRAITS_LIST = [
 export const PROPAGANDA_TYPES_LIST = ["lifestyle", "religious", "political", "ideological", "advertising"];
 
 export const FIELD_DEFS = {
+  mdblist: { source: "mdblist", ttl: sourceDays("mdblist", "mdblist"), required: true },
+  actor_count: { source: "tmdb", ttl: sourceDays("tmdb", "actor_count"), required: true },
+
   genres:                 { source: "tmdb", ttl: sourceDays("tmdb", "genres"), required: true },
   genres_ids:             { source: "tmdb", ttl: sourceDays("tmdb", "genres_ids"), required: true },
   spoken_languages:       { source: "tmdb", ttl: sourceDays("tmdb", "spoken_languages"), required: true },
@@ -88,6 +91,7 @@ export const FIELD_DEFS = {
   subgenres:          { source: "llm", ttl: sourceDays("llm", "subgenres") },
   tropes:             { source: "llm", ttl: sourceDays("llm", "tropes") },
   themes:             { source: "llm", ttl: sourceDays("llm", "themes") },
+  omdb_ratings:       { source: "omdb", ttl: sourceDays("omdb", "omdb_ratings") },
   imdbRating:         { source: "omdb", ttl: sourceDays("omdb", "imdbRating") },
   imdbVotes:          { source: "omdb", ttl: sourceDays("omdb", "imdbVotes") },
   imdbID:             { source: "omdb", ttl: sourceDays("omdb", "imdbID") },

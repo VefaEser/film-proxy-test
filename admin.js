@@ -2,6 +2,7 @@
 // Faz 3: CORS temizlendi (yerel "*" + credentials çelişkisi giderildi; index.js corsHeaders(request) ekler)
 import { getCurrentUserWithAdminBridge } from "./auth.js";
 import { processAdminTaskQueue } from "./admin-task-queue.js";
+import SETTINGS from "./settings.js";
 
 // === CORS: sadece method + header. Origin ve Credentials index.js son katmanı tarafından eklenir. ===
 const CORS = { "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS", "Access-Control-Allow-Headers": "Content-Type,Authorization" };
@@ -65,7 +66,8 @@ const BULK_TASK_PERMISSIONS = {
   remove_csv_cards: "csv_cards_bulk_remove",
   delete_csv_cards: "csv_cards_bulk_delete",
   remove_external_import: "external_import_bulk_remove",
-  delete_external_import: "external_import_bulk_delete"
+  delete_external_import: "external_import_bulk_delete",
+  mdblist_enrich: "db_cards_bulk_refresh"
 };
 
 function hashListSnapshot(rows) {
@@ -197,6 +199,7 @@ export async function handleAdmin(request, env, ctx) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/^\/admin/, "");
   const now = () => Math.floor(Date.now() / 1000);
+  const timestampForMDBListFreshness = () => now() - Math.max(1, Number(SETTINGS.mdblist?.fieldsTtlDays || 30)) * 86400;
   try {
     const sess = await requireAdmin(env, request);
 
@@ -457,7 +460,8 @@ export async function handleAdmin(request, env, ctx) {
         "remove_csv_cards",
         "delete_csv_cards",
         "remove_external_import",
-        "delete_external_import"
+        "delete_external_import",
+        "mdblist_enrich"
       ];
 
       if (!allowed.includes(taskType)) {
@@ -490,6 +494,58 @@ export async function handleAdmin(request, env, ctx) {
 
       if (!(await hasExactPermission(env, sess, requiredPermission))) {
         return jsonErr("Bu toplu işlem için özel yetkiniz yok", 403);
+      }
+
+      if (taskType === "mdblist_enrich") {
+        const rawIds = body.movieIds;
+        let movies = [];
+        if (rawIds != null) {
+          if (!Array.isArray(rawIds) || rawIds.length < 1 || rawIds.length > 5000 || rawIds.some(id => !/^(?:tmdb:)?\d{1,12}$/.test(String(id)))) {
+            return jsonErr("movieIds 1–5000 geçerli TMDB film kimliği içermeli", 400);
+          }
+          const ids = [...new Set(rawIds.map(id => String(id).replace(/^tmdb:/, "")))];
+          const cutoff = timestampForMDBListFreshness();
+          for (let offset = 0; offset < ids.length; offset += 400) {
+            const chunk = ids.slice(offset, offset + 400);
+            const placeholders = chunk.map(() => "?").join(",");
+            const result = await env.DB.prepare(`
+              SELECT p.movie_id,p.title,p.year FROM movie_profiles p
+              WHERE p.movie_id IN (${placeholders}) AND p.movie_id NOT GLOB '*[^0-9]*'
+                AND (?=1 OR NOT EXISTS (SELECT 1 FROM movie_profile_fields f WHERE f.movie_id=p.movie_id AND f.field='mdblist' AND f.fetched_at>=?))
+                AND NOT EXISTS (SELECT 1 FROM admin_task_items i JOIN admin_tasks t ON t.id=i.task_id WHERE t.task_type='mdblist_enrich' AND t.status IN ('pending','running') AND i.item_key=p.movie_id AND i.status IN ('pending','running'))
+            `).bind(...chunk, body.force === true ? 1 : 0, cutoff).all();
+            movies.push(...(result.results || []));
+          }
+        } else {
+          const limit = Math.max(1, Math.min(50000, Number(body.limit || 5000)));
+          const cutoff = timestampForMDBListFreshness();
+          const result = await env.DB.prepare(`
+            SELECT p.movie_id,p.title,p.year FROM movie_profiles p
+            WHERE p.movie_id NOT GLOB '*[^0-9]*'
+              AND (?=1 OR NOT EXISTS (SELECT 1 FROM movie_profile_fields f WHERE f.movie_id=p.movie_id AND f.field='mdblist' AND f.fetched_at>=?))
+              AND NOT EXISTS (SELECT 1 FROM admin_task_items i JOIN admin_tasks t ON t.id=i.task_id WHERE t.task_type='mdblist_enrich' AND t.status IN ('pending','running') AND i.item_key=p.movie_id AND i.status IN ('pending','running'))
+            ORDER BY p.updated_at ASC LIMIT ?
+          `).bind(body.force === true ? 1 : 0, cutoff, limit).all();
+          movies = result.results || [];
+        }
+        if (!movies.length) return jsonRes({ ok: true, total: 0, skipped: true, reason: "Tüm uygun filmler güncel veya zaten kuyrukta." });
+        const timestamp = now();
+        const taskId = "task_mdblist_" + timestamp + "_" + Math.random().toString(36).slice(2, 8);
+        await env.DB.prepare(`INSERT INTO admin_tasks (id,admin_user_id,task_type,target,list_type,status,total,done,failed,created_at,updated_at) VALUES (?,?,?,NULL,NULL,'running',?,0,0,?,?)`)
+          .bind(taskId, sess.user_id, taskType, movies.length, timestamp, timestamp).run();
+        try {
+          for (let offset = 0; offset < movies.length; offset += 50) {
+            const batch = movies.slice(offset, offset + 50);
+            await env.DB.batch(batch.map((row, index) => env.DB.prepare(`INSERT INTO admin_task_items (id,task_id,item_key,payload_json,status,attempts,created_at,updated_at) VALUES (?,?,?,?,'pending',0,?,?)`)
+              .bind(`${taskId}:${offset + index}`, taskId, String(row.movie_id), JSON.stringify({ movieId: String(row.movie_id), title: row.title || null, year: row.year || null }), timestamp, timestamp)));
+          }
+        } catch (error) {
+          await env.DB.prepare("UPDATE admin_tasks SET status='failed',error_log=?,finished_at=?,updated_at=? WHERE id=?")
+            .bind(String(error?.message || error).slice(0, 1000), now(), now(), taskId).run();
+          return jsonErr("MDBList toplu görevi kuyruğa yazılamadı.", 500);
+        }
+        triggerAdminTaskRunner(request, env, ctx);
+        return jsonRes({ ok: true, taskId, taskType, total: movies.length, status: "pending", queue: "admin_tasks/admin_task_items" }, 202);
       }
 
       let taskTarget = target || null;
