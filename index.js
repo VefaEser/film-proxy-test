@@ -14,6 +14,7 @@ import { handleSocial } from "./social.js";
 import { handleAdmin } from "./admin.js";
 import { processAdminTaskQueue } from "./admin-task-queue.js";
 import { getMDBListAccountStatus } from "./mdblist.js";
+import { collectRuntimeDiagnostics } from "./runtime-diagnostics.js";
 import {
   GEMINI_MODEL_DEFAULT, GROQ_MODEL_DEFAULT, buildGeminiChain, buildGroqChain,
   isAdmin, response, jsonError, omdb, tmdbRoute, handleImages, handleMovieDetails, handleResearchStream,
@@ -247,7 +248,7 @@ async function handleRequest(request, env, ctx) {
     path.startsWith("/auth/") ||
     path.startsWith("/user/") ||
     path.startsWith("/social/") ||
-    (path.startsWith("/admin/") && path !== "/admin/taxonomy/validate") ||
+    (path.startsWith("/admin/") && path !== "/admin/taxonomy/validate" && path !== "/admin/runtime-diagnostics") ||
     path.startsWith("/movie/rating-stats/") ||
     path.startsWith("/movie/rating-users/") ||
     path === "/static/options" ||
@@ -627,6 +628,19 @@ try {
       const auth = await requireAdminEither(env, request);
       if (!auth) return jsonError("Yetkisiz.", 401);
       return response({ ok: true, via: auth.via });
+    }
+
+    // Salt okunur canlı backend teşhisi; API anahtar değerleri hiçbir zaman döndürülmez.
+    if (url.pathname === "/admin/runtime-diagnostics") {
+      if (request.method !== "GET") return jsonError("GET gerekli.", 405);
+      const auth = await requireAdminEither(env, request);
+      if (!auth) return jsonError("Yetkisiz.", 401);
+      try {
+        return response(await collectRuntimeDiagnostics(env));
+      } catch (error) {
+        console.warn("[runtime-diagnostics]", error?.message || error);
+        return jsonError("Backend teşhis kontrolleri tamamlanamadı.", 503);
+      }
     }
 
     if (url.pathname === "/admin/filter-cache-diag" && request.method === "GET") {
