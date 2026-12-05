@@ -31,6 +31,6 @@ test('release dates render from the MDBList source object and source panel uses 
   assert.match(html, /subsource\.net\/images\/small\/logo_full\.webp/);
   assert.match(html, /tavily\.com\/logos\/tavily-full\.svg/);
   const styles = await readFile(resolve(root, 'disfilm.github.io-main-1/styles.css'), 'utf8');
-  assert.match(styles, /width:28\.35px;height:auto/);
+  assert.match(styles, /width:\.95cm;height:\.95cm/);
   assert.doesNotMatch(html, /source-logo-list"><span>/);
 });
