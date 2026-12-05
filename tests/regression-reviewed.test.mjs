@@ -24,14 +24,14 @@ test('yetişkin false seçimi frontend hasFilters içinde aktif sayılır', asyn
   assert.match(source, /typeof v === "boolean"\) return k === "adult" \|\| v/);
 });
 
-test('TMDB aday havuzu adult true ile açılır; yerel filtre kesin ayrım yapar', async () => {
+test('TMDB aday havuzu adult true ile açılır; yetişkin filtresi ikinci tıklamada temizlenebilir', async () => {
   const defs = await readFrontend('app-defs.js');
   const app = await readFrontend('app-2.js');
   assert.match(defs, /params\.set\("include_adult", "true"\)/);
   assert.match(app, /params\.set\("include_adult", "true"\)/);
   assert.match(defs, /name="adult_filter" value="true"/);
   assert.match(defs, /name="adult_filter" value="false"/);
-  assert.doesNotMatch(defs.match(/const adultExtras =([\s\S]*?) : "";/)?.[1] || '', /data-radio="1"/);
+  assert.match(defs.match(/const adultExtras =([\s\S]*?) : "";/)?.[1] || '', /data-radio="1"/);
 });
 
 test('v6 altyazı cache kaydı v7 için bir kez geçersiz; v7 kaydı taze', () => {
